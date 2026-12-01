@@ -1,0 +1,5 @@
+{
+    "ignore": ["whatsapp_auth/*", "node_modules/*"],
+    "watch": ["server.js", "src/"],
+    "ext": "js,mjs,cjs,json"
+}
