@@ -148,6 +148,14 @@ export const login = async (req, res) => {
             });
         }
 
+        // Platform Owner ne access band kar diya ho to login nahi
+        if (user.isActive === false) {
+            return res.status(403).json({
+                success: false,
+                message: "Your account access has been disabled. Please contact the Platform Owner."
+            });
+        }
+
         // Generate JWT — company id bhi token me daal do, baar baar DB call se bachne ke liye
         const token = jwt.sign(
             { id: user._id, company: user.company },
@@ -194,4 +202,87 @@ export const logout = async (req, res) => {
         success: true,
         message: "Logout successful"
     });
+};
+
+
+
+// =======================
+// PLATFORM OWNER SIGNUP (sirf EK dafa, secret key ke saath)
+// =======================
+// POST /api/auth/setup-platform-owner
+// body: { name, email, phone, password, setup_key }
+export const setupPlatformOwner = async (req, res) => {
+    try {
+        const { name, email, phone, password, setup_key } = req.body || {};
+
+        const secret = process.env.PLATFORM_SETUP_KEY;
+        if (!secret) {
+            return res.status(403).json({
+                success: false,
+                message: "Setup band hai — server ki .env mein PLATFORM_SETUP_KEY nahi hai"
+            });
+        }
+        if (!setup_key || setup_key !== secret) {
+            return res.status(403).json({
+                success: false,
+                message: "Setup key ghalat hai"
+            });
+        }
+
+        const existing = await User.findOne({ role: "platform-owner" });
+        if (existing) {
+            return res.status(409).json({
+                success: false,
+                message: "Platform Owner pehle se bana hua hai"
+            });
+        }
+
+        if (!name || !email || !phone || !password) {
+            return res.status(400).json({
+                success: false,
+                message: "Name, email, phone and password are required"
+            });
+        }
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+            return res.status(400).json({ success: false, message: "Please enter a valid email address" });
+        }
+        if (!/^03\d{9}$/.test(String(phone).trim())) {
+            return res.status(400).json({ success: false, message: "Please enter a valid Pakistani phone number" });
+        }
+        if (String(password).length < 6) {
+            return res.status(400).json({ success: false, message: "Password must be at least 6 characters" });
+        }
+
+        const hashedPassword = await bcrypt.hash(String(password), 10);
+
+        const user = await User.create({
+            name: name.trim(),
+            email: email.toLowerCase().trim(),
+            password: hashedPassword,
+            phone: String(phone).trim(),
+            role: "platform-owner"
+        });
+
+        return res.status(201).json({
+            success: true,
+            message: "Platform Owner ban gaya — ab /api/auth/login se login karein",
+            user: {
+                id: user._id,
+                name: user.name,
+                email: user.email,
+                role: user.role
+            }
+        });
+    } catch (error) {
+        if (error.code === 11000) {
+            return res.status(409).json({
+                success: false,
+                message: "Is email ya phone se pehle hi account bana hua hai"
+            });
+        }
+        return res.status(500).json({
+            success: false,
+            message: error.message
+        });
+    }
 };

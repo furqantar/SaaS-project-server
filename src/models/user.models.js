@@ -54,6 +54,12 @@ const userSchema = new mongoose.Schema(
             required: true
         },
 
+        // Platform Owner kisi ka access band kar sake (false = login nahi ho sakta)
+        isActive: {
+            type: Boolean,
+            default: true
+        },
+
         // platform-owner, super-admin, aur owner (jab tak company assign na ho) —
         // in teeno ko company zaroori nahi. Baaki sab roles ke liye company zaroori hai.
         company: {

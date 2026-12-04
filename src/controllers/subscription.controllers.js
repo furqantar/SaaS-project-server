@@ -1,8 +1,8 @@
 import crypto from "crypto";
 import bcrypt from "bcrypt";
 import Company from "../models/company.models.js";
-import CompanySubscription from "../models/companysubscription.models.js";
-import SubscriptionPlan from "../models/subscriptionplan.models.js";
+import CompanySubscription from "../models/companySubscription.models.js";
+import SubscriptionPlan from "../models/subscriptionPlan.models.js";
 import User from "../models/user.models.js";
 
 // =======================

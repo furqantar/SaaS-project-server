@@ -15,10 +15,12 @@ import saleRoutes from "./routes/sale.routes.js";
 import saleItemRoutes from "./routes/saleItem.routes.js";
 import aiRoutes from "./routes/ai.routes.js";
 import subscriptionPlanRoutes from "./routes/subscriptionPlan.routes.js";
-import companyRequestRoutes from "./routes/companyrequest.routes.js";
+import companyRequestRoutes from "./routes/companyRequest.routes.js";
 import subscriptionRoutes from "./routes/subscription.routes.js";
 import whatsappRoutes from "./routes/whatsapp.routes.js";
 import dashboardRoutes from "./routes/dashboard.routes.js";
+import notificationRoutes from "./routes/notification.routes.js";
+import adminRoutes from "./routes/admin.routes.js";
 
 const app = express();
 
@@ -90,6 +92,12 @@ app.use("/api/whatsapp", whatsappRoutes);
 
 // DASHBOARD (SUMMARY & ALERTS) //
 app.use("/api/dashboard", dashboardRoutes);
+
+// NOTIFICATIONS (bell icon) //
+app.use("/api/notifications", notificationRoutes);
+
+// SUPER ADMINS (sirf Platform Owner manage karta hai) //
+app.use("/api/admins", adminRoutes);
 
 
 export default app;

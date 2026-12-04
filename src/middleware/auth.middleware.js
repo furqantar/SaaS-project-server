@@ -26,6 +26,14 @@ export const protect = async (req, res, next) => {
             });
         }
 
+        // Platform Owner ne access band kar diya ho to login ke baad bhi agli request pe hi rok do
+        if (foundUser.isActive === false) {
+            return res.status(403).json({
+                success: false,
+                message: "Your account access has been disabled. Please contact the Platform Owner."
+            });
+        }
+
         req.user = foundUser;
 
         // platform-owner aur super-admin kisi company se linked nahi hote —
