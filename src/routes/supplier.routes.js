@@ -13,8 +13,8 @@ const router = express.Router();
 
 // Sirf owner/manager suppliers manage kar sakte hain
 router.post("/create", protect, checkRole("owner", "manager"), createSupplier);
-router.get("/", protect, checkRole("owner", "manager", "staff"), getSuppliers);
-router.get("/:id", protect, checkRole("owner", "manager", "staff"), getSupplierById);
+router.get("/", protect, checkRole("owner", "manager", "helper"), getSuppliers);
+router.get("/:id", protect, checkRole("owner", "manager", "helper"), getSupplierById);
 router.put("/:id", protect, checkRole("owner", "manager"), updateSupplier);
 router.delete("/:id", protect, checkRole("owner", "manager"), deleteSupplier);
 

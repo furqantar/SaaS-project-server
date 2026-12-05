@@ -1,4 +1,25 @@
+import mongoose from "mongoose";
 import Category from "../models/category.models.js";
+import Product from "../models/product.models.js";
+
+// Category name mein regex ke special characters escape karo (case-insensitive duplicate check ke liye)
+const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const noCompany = (res) =>
+    res.status(400).json({
+        success: false,
+        message: "Please create a company first"
+    });
+
+// Same company mein same naam (chhote/bade huroof ka farq nahi) dobara na bane
+const findDuplicate = (name, company, excludeId) => {
+    const filter = {
+        company,
+        category_name: { $regex: `^${escapeRegex(name)}$`, $options: "i" }
+    };
+    if (excludeId) filter._id = { $ne: excludeId };
+    return Category.findOne(filter);
+};
 
 // =======================
 // CREATE CATEGORY
@@ -8,48 +29,41 @@ export const createCategory = async (req, res) => {
     try {
         const { category_name, description } = req.body;
 
-        // Required fields
-        if (!category_name) {
+        if (!req.user.company) return noCompany(res);
+
+        const name = category_name?.trim();
+        if (!name) {
             return res.status(400).json({
                 success: false,
                 message: "Category name is required"
             });
         }
 
-        // Check company
-        if (!req.user.company) {
+        if (name.length > 60) {
             return res.status(400).json({
                 success: false,
-                message: "Please create a company first"
+                message: "Category name 60 characters se zyada nahi ho sakta"
             });
         }
 
-        // Check duplicate category in same company
-        const existingCategory = await Category.findOne({
-            category_name: category_name.trim(),
-            company: req.user.company
-        });
-
-        if (existingCategory) {
+        if (await findDuplicate(name, req.user.company)) {
             return res.status(409).json({
                 success: false,
-                message: "Category already exists"
+                message: "Is naam ki category pehle se maujood hai"
             });
         }
 
-        // Create category
         const category = await Category.create({
-            category_name: category_name.trim(),
-            description: description?.trim(),
+            category_name: name,
+            description: description?.trim()?.slice(0, 300),
             company: req.user.company
         });
 
         return res.status(201).json({
             success: true,
             message: "Category created successfully",
-            category
+            category: { ...category.toObject(), product_count: 0, total_stock: 0, stock_value: 0 }
         });
-
     } catch (error) {
         return res.status(500).json({
             success: false,
@@ -58,32 +72,55 @@ export const createCategory = async (req, res) => {
     }
 };
 
-
 // =======================
-// GET ALL CATEGORIES
+// GET ALL CATEGORIES (har category ke products ki ginti aur stock value ke saath)
 // =======================
 
 export const getCategories = async (req, res) => {
     try {
+        if (!req.user.company) return noCompany(res);
 
-        // Check company
-        if (!req.user.company) {
-            return res.status(400).json({
-                success: false,
-                message: "Please create a company first"
-            });
-        }
+        const companyId = new mongoose.Types.ObjectId(req.user.company);
 
-        const categories = await Category.find({
-            company: req.user.company
-        }).sort({ createdAt: -1 });
+        const [categories, stats] = await Promise.all([
+            Category.find({ company: companyId }).sort({ createdAt: -1 }).lean(),
+            Product.aggregate([
+              { $match: { company: companyId, isActive: true } },
+                {
+                    $group: {
+                        _id: "$category",
+                        product_count: { $sum: 1 },
+                        total_stock: { $sum: { $ifNull: ["$stock_quantity", 0] } },
+                        stock_value: {
+                            $sum: {
+                                $multiply: [
+                                    { $ifNull: ["$stock_quantity", 0] },
+                                    { $ifNull: ["$original_price", 0] }
+                                ]
+                            }
+                        }
+                    }
+                }
+            ])
+        ]);
+
+        const statMap = new Map(stats.map((s) => [String(s._id), s]));
+
+        const result = categories.map((c) => {
+            const s = statMap.get(String(c._id));
+            return {
+                ...c,
+                product_count: s?.product_count || 0,
+                total_stock: s?.total_stock || 0,
+                stock_value: s?.stock_value || 0
+            };
+        });
 
         return res.status(200).json({
             success: true,
-            count: categories.length,
-            categories
+            count: result.length,
+            categories: result
         });
-
     } catch (error) {
         return res.status(500).json({
             success: false,
@@ -91,7 +128,6 @@ export const getCategories = async (req, res) => {
         });
     }
 };
-
 
 // =======================
 // GET SINGLE CATEGORY
@@ -99,6 +135,9 @@ export const getCategories = async (req, res) => {
 
 export const getCategoryById = async (req, res) => {
     try {
+        if (!mongoose.isValidObjectId(req.params.id)) {
+            return res.status(404).json({ success: false, message: "Category not found" });
+        }
 
         const category = await Category.findOne({
             _id: req.params.id,
@@ -112,11 +151,15 @@ export const getCategoryById = async (req, res) => {
             });
         }
 
+             const product_count = await Product.countDocuments({
+            category: category._id,
+            company: req.user.company,
+            isActive: true
+        });
         return res.status(200).json({
             success: true,
-            category
+            category: { ...category.toObject(), product_count }
         });
-
     } catch (error) {
         return res.status(500).json({
             success: false,
@@ -125,15 +168,17 @@ export const getCategoryById = async (req, res) => {
     }
 };
 
-
 // =======================
 // UPDATE CATEGORY
 // =======================
 
 export const updateCategory = async (req, res) => {
     try {
-
         const { category_name, description } = req.body;
+
+        if (!mongoose.isValidObjectId(req.params.id)) {
+            return res.status(404).json({ success: false, message: "Category not found" });
+        }
 
         const category = await Category.findOne({
             _id: req.params.id,
@@ -147,12 +192,28 @@ export const updateCategory = async (req, res) => {
             });
         }
 
-        if (category_name) {
-            category.category_name = category_name.trim();
+        if (category_name !== undefined) {
+            const name = String(category_name).trim();
+            if (!name) {
+                return res.status(400).json({ success: false, message: "Category name khali nahi ho sakta" });
+            }
+            if (name.length > 60) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Category name 60 characters se zyada nahi ho sakta"
+                });
+            }
+            if (await findDuplicate(name, req.user.company, category._id)) {
+                return res.status(409).json({
+                    success: false,
+                    message: "Is naam ki category pehle se maujood hai"
+                });
+            }
+            category.category_name = name;
         }
 
         if (description !== undefined) {
-            category.description = description.trim();
+            category.description = String(description || "").trim().slice(0, 300);
         }
 
         await category.save();
@@ -162,7 +223,6 @@ export const updateCategory = async (req, res) => {
             message: "Category updated successfully",
             category
         });
-
     } catch (error) {
         return res.status(500).json({
             success: false,
@@ -171,13 +231,27 @@ export const updateCategory = async (req, res) => {
     }
 };
 
-
 // =======================
-// DELETE CATEGORY
+// DELETE CATEGORY (agar is mein products hain to delete nahi hogi)
 // =======================
 
 export const deleteCategory = async (req, res) => {
     try {
+        if (!mongoose.isValidObjectId(req.params.id)) {
+            return res.status(404).json({ success: false, message: "Category not found" });
+        }
+
+             const productCount = await Product.countDocuments({
+            category: req.params.id,
+            company: req.user.company,
+            isActive: true
+        });
+        if (productCount > 0) {
+            return res.status(409).json({
+                success: false,
+                message: `Is category mein ${productCount} product(s) hain. Pehle unki category badlein, phir delete karein.`
+            });
+        }
 
         const category = await Category.findOneAndDelete({
             _id: req.params.id,
@@ -195,12 +269,10 @@ export const deleteCategory = async (req, res) => {
             success: true,
             message: "Category deleted successfully"
         });
-
     } catch (error) {
         return res.status(500).json({
             success: false,
             message: error.message
         });
     }
-
 };
