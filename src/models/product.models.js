@@ -103,9 +103,21 @@ productSchema.virtual("final_price").get(function () {
 productSchema.set("toJSON", { virtuals: true });
 productSchema.set("toObject", { virtuals: true });
 
+
 // Ek company ke andar same SKU dobara na ban sake
-productSchema.index({ sku: 1, company: 1 }, { unique: true, sparse: true });
+// Sirf un products pe lagta hai jin ka SKU likha hua hai — bina SKU wale jitne marzi ban sakte hain
+productSchema.index(
+    { sku: 1, company: 1 },
+    { unique: true, partialFilterExpression: { sku: { $type: "string" } } }
+);
 
 const Product = mongoose.model("Product", productSchema);
 
-export default Product; 
+// Purana (ghalat) index database se hata ke naya lagao.
+// Pehle khali "" SKU saaf karo, phir indexes sync karo. Har start pe chale to bhi koi nuksan nahi.
+Product.updateMany({ sku: "" }, { $unset: { sku: 1 } })
+    .then(() => Product.syncIndexes())
+    .then(() => console.log("✅ Product indexes synced"))
+    .catch((err) => console.error("❌ Product index sync error:", err.message));
+
+export default Product;
