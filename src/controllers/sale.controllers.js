@@ -1,138 +1,181 @@
+import mongoose from "mongoose";
 import Sale from "../models/sale.models.js";
 import SaleItem from "../models/saleItem.models.js";
 import Product from "../models/product.models.js";
 import Customer from "../models/customer.models.js";
 
 // =======================
+// Helpers
+// =======================
+
+const MAX_ITEMS = 100;
+const PAYMENT_METHODS = ["cash", "card", "online"];
+
+const noCompany = (res) =>
+    res.status(400).json({
+        success: false,
+        message: "Please create a company first"
+    });
+
+const notFound = (res) =>
+    res.status(404).json({
+        success: false,
+        message: "Sale not found"
+    });
+
+const round2 = (n) => Math.round(n * 100) / 100;
+
+const finalPriceOf = (p) => round2(p.original_price * (1 - (p.discount_percentage || 0) / 100));
+
+// Stock wapis daal do (rollback ya cancel ke liye)
+const restoreStock = async (items, company) => {
+    if (!items.length) return;
+    await Product.bulkWrite(
+        items.map((i) => ({
+            updateOne: {
+                filter: { _id: i.product, company },
+                update: { $inc: { stock_quantity: i.quantity } }
+            }
+        }))
+    );
+};
+
+// =======================
 // CREATE SALE (checkout)
 // =======================
 // body: {
 //   customer: "id" (optional — walk-in ke liye khali chhod do),
-//   extra_discount: 0 (optional),
-//   payment_method: "cash",
+//   extra_discount: 0 (optional, rupees mein),
+//   payment_method: "cash" | "card" | "online",
 //   items: [{ product: "id", quantity: 2 }, ...]
 // }
 export const createSale = async (req, res) => {
     try {
-        const { customer, extra_discount, payment_method, items } = req.body;
+        if (!req.user.company) return noCompany(res);
 
-        if (!items || !Array.isArray(items) || items.length === 0) {
-            return res.status(400).json({
-                success: false,
-                message: "At least one item is required"
-            });
+        const { customer, items } = req.body;
+        const payment_method = req.body.payment_method || "cash";
+        const extra_discount = req.body.extra_discount === undefined || req.body.extra_discount === "" ? 0 : Number(req.body.extra_discount);
+
+        if (!Array.isArray(items) || items.length === 0) {
+            return res.status(400).json({ success: false, message: "Bill mein kam se kam ek item hona chahiye" });
+        }
+        if (items.length > MAX_ITEMS) {
+            return res.status(400).json({ success: false, message: `Ek bill mein ${MAX_ITEMS} se zyada items nahi ho sakte` });
+        }
+        if (!PAYMENT_METHODS.includes(payment_method)) {
+            return res.status(400).json({ success: false, message: "Payment method sahi nahi hai" });
+        }
+        if (!Number.isFinite(extra_discount) || extra_discount < 0) {
+            return res.status(400).json({ success: false, message: "Discount 0 ya zyada hona chahiye" });
         }
 
-        if (!req.user.company) {
-            return res.status(400).json({
-                success: false,
-                message: "Please create a company first"
-            });
-        }
-
-        // Agar customer diya hai to check karo isi company ka hai
+        // Customer (optional) isi company ka ho
         if (customer) {
-            const validCustomer = await Customer.findOne({
-                _id: customer,
-                company: req.user.company
-            });
-            if (!validCustomer) {
-                return res.status(404).json({
-                    success: false,
-                    message: "Customer not found in your company"
-                });
+            if (!mongoose.isValidObjectId(customer)) {
+                return res.status(404).json({ success: false, message: "Customer not found in your company" });
             }
+            const ok = await Customer.exists({ _id: customer, company: req.user.company });
+            if (!ok) return res.status(404).json({ success: false, message: "Customer not found in your company" });
         }
 
-        let total_amount = 0;
-        const validatedItems = [];
-
+        // Items check + ek hi product do dafa ho to jor do
+        const qtyMap = new Map();
         for (const item of items) {
-            const { product, quantity } = item;
-
-            if (!product || !quantity) {
-                return res.status(400).json({
-                    success: false,
-                    message: "Each item needs product and quantity"
-                });
+            const product = item?.product;
+            const quantity = Number(item?.quantity);
+            if (!product || !mongoose.isValidObjectId(product)) {
+                return res.status(400).json({ success: false, message: "Har item mein product hona chahiye" });
             }
-
-            const validProduct = await Product.findOne({
-                _id: product,
-                company: req.user.company,
-                isActive: true
-            });
-
-            if (!validProduct) {
-                return res.status(404).json({
-                    success: false,
-                    message: `Product not found: ${product}`
-                });
+            if (!Number.isInteger(quantity) || quantity < 1) {
+                return res.status(400).json({ success: false, message: "Quantity 1 ya zyada (poora number) honi chahiye" });
             }
-
-            // Stock check — itna maal hai bhi ya nahi
-            if (validProduct.stock_quantity < quantity) {
-                return res.status(400).json({
-                    success: false,
-                    message: `Not enough stock for ${validProduct.product_name}. Available: ${validProduct.stock_quantity}`
-                });
-            }
-
-            // final_price product ka virtual field hai (original_price - discount_percentage)
-            const unit_price = validProduct.final_price;
-            const subtotal = unit_price * quantity;
-            total_amount += subtotal;
-
-            validatedItems.push({ product: validProduct, quantity, unit_price, subtotal });
+            qtyMap.set(String(product), (qtyMap.get(String(product)) || 0) + quantity);
         }
 
-        const finalExtraDiscount = extra_discount || 0;
-        const final_amount = total_amount - finalExtraDiscount;
-
-        if (final_amount < 0) {
-            return res.status(400).json({
-                success: false,
-                message: "Discount cannot be greater than total amount"
-            });
-        }
-
-        // Sale (header) banao
-        const sale = await Sale.create({
-            customer: customer || undefined,
-            total_amount,
-            extra_discount: finalExtraDiscount,
-            final_amount,
-            payment_method: payment_method || "cash",
+        const productIds = [...qtyMap.keys()];
+        const products = await Product.find({
+            _id: { $in: productIds },
             company: req.user.company,
-            soldBy: req.user.id
+            isActive: true
         });
 
-        // SaleItems banao
-        const saleItems = await SaleItem.insertMany(
-            validatedItems.map(item => ({
-                sale: sale._id,
-                product: item.product._id,
-                quantity: item.quantity,
-                unit_price: item.unit_price,
-                subtotal: item.subtotal,
-                company: req.user.company
-            }))
-        );
-
-        // Stock turant kam karo (Purchase ke ulta — yahan turant hota hai, "pending" state nahi)
-        for (const item of validatedItems) {
-            await Product.findByIdAndUpdate(item.product._id, {
-                $inc: { stock_quantity: -item.quantity }
-            });
+        if (products.length !== productIds.length) {
+            return res.status(404).json({ success: false, message: "Koi product nahi mila (shayad delete ho chuka hai)" });
         }
+
+        // Price server khud lagata hai — client ki price pe bharosa nahi
+        const validatedItems = products.map((p) => {
+            const quantity = qtyMap.get(String(p._id));
+            const unit_price = finalPriceOf(p);
+            return { product: p._id, name: p.product_name, quantity, unit_price, subtotal: round2(unit_price * quantity) };
+        });
+
+        const total_amount = round2(validatedItems.reduce((s, i) => s + i.subtotal, 0));
+        if (extra_discount > total_amount) {
+            return res.status(400).json({ success: false, message: "Discount bill se zyada nahi ho sakta" });
+        }
+        const final_amount = round2(total_amount - extra_discount);
+
+        // Stock atomic tareeqe se kam karo — sirf tab jab itna stock maujood ho.
+        // Do cashier ek saath aakhri piece bechein to sirf ek ka bill banega.
+        const taken = [];
+        for (const item of validatedItems) {
+            const updated = await Product.findOneAndUpdate(
+                { _id: item.product, company: req.user.company, isActive: true, stock_quantity: { $gte: item.quantity } },
+                { $inc: { stock_quantity: -item.quantity } },
+                { new: true }
+            );
+
+            if (!updated) {
+                await restoreStock(taken, req.user.company);
+                const current = await Product.findById(item.product).select("stock_quantity");
+                return res.status(400).json({
+                    success: false,
+                    message: `${item.name} ka itna stock nahi hai. Maujood: ${current?.stock_quantity ?? 0}`
+                });
+            }
+            taken.push(item);
+        }
+
+        let sale;
+        try {
+            sale = await Sale.create({
+                customer: customer || undefined,
+                total_amount,
+                extra_discount,
+                final_amount,
+                payment_method,
+                company: req.user.company,
+                soldBy: req.user._id
+            });
+
+            await SaleItem.insertMany(
+                validatedItems.map((i) => ({
+                    sale: sale._id,
+                    product: i.product,
+                    quantity: i.quantity,
+                    unit_price: i.unit_price,
+                    subtotal: i.subtotal,
+                    company: req.user.company
+                }))
+            );
+        } catch (err) {
+            // Bill save na ho to stock wapis aur adhoora bill hata do
+            await restoreStock(taken, req.user.company);
+            if (sale) await Sale.deleteOne({ _id: sale._id });
+            throw err;
+        }
+
+        const full = await Sale.findById(sale._id).populate("customer", "customer_name phone").populate("soldBy", "name");
+        const saleItems = await SaleItem.find({ sale: sale._id }).populate("product", "product_name sku");
 
         return res.status(201).json({
             success: true,
             message: "Sale completed successfully",
-            sale,
+            sale: full,
             items: saleItems
         });
-
     } catch (error) {
         return res.status(500).json({
             success: false,
@@ -141,25 +184,42 @@ export const createSale = async (req, res) => {
     }
 };
 
-
 // =======================
-// GET ALL SALES
+// GET ALL SALES (items ki ginti ke saath)
 // =======================
 export const getSales = async (req, res) => {
     try {
-        const sales = await Sale.find({
-            company: req.user.company
-        })
+        if (!req.user.company) return noCompany(res);
+
+        const companyId = new mongoose.Types.ObjectId(req.user.company);
+
+        const sales = await Sale.find({ company: companyId })
             .populate("customer", "customer_name phone")
             .populate("soldBy", "name")
-            .sort({ createdAt: -1 });
+            .sort({ createdAt: -1 })
+            .limit(500)
+            .lean();
+
+        const ids = sales.map((s) => s._id);
+        const counts = ids.length
+            ? await SaleItem.aggregate([
+                  { $match: { company: companyId, sale: { $in: ids } } },
+                  { $group: { _id: "$sale", item_count: { $sum: 1 }, total_units: { $sum: "$quantity" } } }
+              ])
+            : [];
+        const map = new Map(counts.map((c) => [String(c._id), c]));
+
+        const result = sales.map((s) => ({
+            ...s,
+            item_count: map.get(String(s._id))?.item_count || 0,
+            total_units: map.get(String(s._id))?.total_units || 0
+        }));
 
         return res.status(200).json({
             success: true,
-            count: sales.length,
-            sales
+            count: result.length,
+            sales: result
         });
-
     } catch (error) {
         return res.status(500).json({
             success: false,
@@ -167,13 +227,14 @@ export const getSales = async (req, res) => {
         });
     }
 };
-
 
 // =======================
 // GET SINGLE SALE (with items — receipt jaisa)
 // =======================
 export const getSaleById = async (req, res) => {
     try {
+        if (!mongoose.isValidObjectId(req.params.id)) return notFound(res);
+
         const sale = await Sale.findOne({
             _id: req.params.id,
             company: req.user.company
@@ -181,22 +242,15 @@ export const getSaleById = async (req, res) => {
             .populate("customer", "customer_name phone")
             .populate("soldBy", "name");
 
-        if (!sale) {
-            return res.status(404).json({
-                success: false,
-                message: "Sale not found"
-            });
-        }
+        if (!sale) return notFound(res);
 
-        const items = await SaleItem.find({ sale: sale._id })
-            .populate("product", "product_name sku");
+        const items = await SaleItem.find({ sale: sale._id, company: req.user.company }).populate("product", "product_name sku");
 
         return res.status(200).json({
             success: true,
             sale,
             items
         });
-
     } catch (error) {
         return res.status(500).json({
             success: false,
@@ -205,48 +259,40 @@ export const getSaleById = async (req, res) => {
     }
 };
 
-
 // =======================
 // CANCEL SALE (stock wapis add hota hai)
 // =======================
 export const cancelSale = async (req, res) => {
     try {
-        const sale = await Sale.findOne({
-            _id: req.params.id,
-            company: req.user.company
-        });
+        if (!mongoose.isValidObjectId(req.params.id)) return notFound(res);
+
+        // Atomic: do dafa cancel se stock double wapis na aaye
+        const sale = await Sale.findOneAndUpdate(
+            { _id: req.params.id, company: req.user.company, status: "completed" },
+            { status: "cancelled" },
+            { new: true }
+        );
 
         if (!sale) {
-            return res.status(404).json({
-                success: false,
-                message: "Sale not found"
-            });
+            const exists = await Sale.exists({ _id: req.params.id, company: req.user.company });
+            if (!exists) return notFound(res);
+            return res.status(400).json({ success: false, message: "Yeh sale pehle hi cancel ho chuki hai" });
         }
 
-        if (sale.status === "cancelled") {
-            return res.status(400).json({
-                success: false,
-                message: "This sale is already cancelled"
-            });
-        }
+        const items = await SaleItem.find({ sale: sale._id, company: req.user.company });
 
-        // Stock wapis add karo
-        const items = await SaleItem.find({ sale: sale._id });
-        for (const item of items) {
-            await Product.findByIdAndUpdate(item.product, {
-                $inc: { stock_quantity: item.quantity }
-            });
+        try {
+            await restoreStock(items, req.user.company);
+        } catch (err) {
+            await Sale.updateOne({ _id: sale._id }, { status: "completed" });
+            throw err;
         }
-
-        sale.status = "cancelled";
-        await sale.save();
 
         return res.status(200).json({
             success: true,
-            message: "Sale cancelled — stock restored",
+            message: "Sale cancel ho gayi, stock wapis aa gaya",
             sale
         });
-
     } catch (error) {
         return res.status(500).json({
             success: false,
