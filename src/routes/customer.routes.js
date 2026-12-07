@@ -6,17 +6,21 @@ import {
     getCustomers,
     getCustomerById,
     updateCustomer,
+    addCreditEntry,
     deleteCustomer
 } from "../controllers/customer.controllers.js";
 
 const router = express.Router();
 
-// Cashier bhi customer add kar sakta hai (billing ke waqt naya customer bante rehte hain)
+// Cashier bill banate waqt customer chunta/banata hai
 router.post("/create", protect, checkRole("owner", "manager", "cashier"), createCustomer);
 router.get("/", protect, checkRole("owner", "manager", "cashier"), getCustomers);
 router.get("/:id", protect, checkRole("owner", "manager", "cashier"), getCustomerById);
 
-// Update/Delete sirf owner/manager
+// Khata (udhaar diya / paise wapis liye)
+router.post("/:id/credit", protect, checkRole("owner", "manager", "cashier"), addCreditEntry);
+
+// Edit / delete sirf owner aur manager
 router.put("/:id", protect, checkRole("owner", "manager"), updateCustomer);
 router.delete("/:id", protect, checkRole("owner", "manager"), deleteCustomer);
 

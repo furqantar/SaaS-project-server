@@ -1,15 +1,17 @@
+// .env sab se PEHLE load ho — "dotenv/config" import hote hi chal jata hai,
+// is liye baaki files (app.js waghera) ko bhi .env ki values mil jaati hain
 import "dotenv/config";
 import app from "./src/app.js";
 import connectDB from "./src/config/database.js";
+import { restoreWhatsApp } from "./src/controllers/whatsapp.controllers.js";
 
 const PORT = process.env.PORT || 7000;
 
-connectDB();
+// Database judne ke baad pehle se connected WhatsApp sessions wapis jodo
+connectDB().then(() => {
+    restoreWhatsApp().catch((err) => console.error("WhatsApp restore error:", err.message));
+});
 
 app.listen(PORT, () => {
     console.log(`Server running on port ${PORT}`);
 });
-
-// NOTE: WhatsApp connections ab yahan automatically start nahi hoti —
-// har company apne "POST /api/whatsapp/connect" endpoint call karke
-// apna khud ka WhatsApp connect karti hai (multi-tenant, alag QR code har company ke liye)

@@ -1,45 +1,50 @@
 import mongoose from "mongoose";
 
-const customerSchema = new mongoose.Schema(
+// Customer ke udhaar (khata) ki har entry
+// type "credit"  = customer ne udhaar liya (balance badhta hai)
+// type "payment" = customer ne paise wapis diye (balance kam hota hai)
+const customerCreditSchema = new mongoose.Schema(
     {
-        customer_name: {
+        customer: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: "Customer",
+            required: true
+        },
+
+        type: {
             type: String,
+            enum: ["credit", "payment"],
+            required: true
+        },
+
+        amount: {
+            type: Number,
             required: true,
-            trim: true
+            min: 1
         },
 
-        phone: {
-            type: String,
-            trim: true
+        // Is entry ke baad kitna baqi raha
+        balance_after: {
+            type: Number,
+            required: true
         },
 
-        email: {
+        note: {
             type: String,
             trim: true,
-            lowercase: true
+            maxlength: 200
         },
 
-        address: {
-            type: String,
-            trim: true
-        },
-
-        // Kitna udhaar/credit customer ka company pe baki hai (optional feature)
-        credit_balance: {
-            type: Number,
-            default: 0
-        },
-
-        // Multi-tenancy
         company: {
             type: mongoose.Schema.Types.ObjectId,
             ref: "Company",
             required: true
         },
 
-        isActive: {
-            type: Boolean,
-            default: true
+        createdBy: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: "User",
+            required: true
         }
     },
     {
@@ -47,6 +52,8 @@ const customerSchema = new mongoose.Schema(
     }
 );
 
-const Customer = mongoose.model("Customer", customerSchema);
+customerCreditSchema.index({ company: 1, customer: 1, createdAt: -1 });
 
-export default Customer;
+const CustomerCredit = mongoose.model("CustomerCredit", customerCreditSchema);
+
+export default CustomerCredit;

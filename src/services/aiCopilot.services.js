@@ -1,127 +1,154 @@
 import Groq from "groq-sdk";
 import {
+    PERIODS,
+    getInventoryOverview,
+    searchProducts,
     getLowStockProducts,
     getOutOfStockProducts,
     getSalesSummary,
-    getBestSellingProducts
+    getBestSellingProducts,
+    getSlowMovingProducts,
+    getCustomerCredit,
+    getTopCustomers,
+    getPurchasesSummary,
+    getCategorySummary
 } from "./aiTools.services.js";
 
+const MODEL = process.env.GROQ_MODEL || "openai/gpt-oss-120b";
+const MAX_MESSAGE = 1000;
+const MAX_HISTORY = 10;
+
+const periodParam = (description) => ({
+    type: "string",
+    enum: PERIODS,
+    description: `${description} — today, yesterday, week (pichle 7 din), month (is mahine), last_month, year, all`
+});
+
+const fn = (name, description, properties = {}, required = []) => ({
+    type: "function",
+    function: { name, description, parameters: { type: "object", properties, required } }
+});
+
 const tools = [
-    {
-        type: "function",
-        function: {
-            name: "get_low_stock_products",
-            description: "Un products ki list do jinka stock unki low_stock_alert limit ke barabar ya us se kam hai (lekin 0 nahi). User poochega 'kya kam ho raha hai', 'low stock kya hai' waghera.",
-            parameters: { type: "object", properties: {}, required: [] }
-        }
-    },
-    {
-        type: "function",
-        function: {
-            name: "get_out_of_stock_products",
-            description: "Un products ki list do jinka stock bilkul 0 hai.",
-            parameters: { type: "object", properties: {}, required: [] }
-        }
-    },
-    {
-        type: "function",
-        function: {
-            name: "get_sales_summary",
-            description: "Diye gaye period ke liye total sales count aur total revenue batao.",
-            parameters: {
-                type: "object",
-                properties: {
-                    period: {
-                        type: "string",
-                        enum: ["today", "week", "month", "all"],
-                        description: "Kaunse time period ki sale chahiye"
-                    }
-                },
-                required: ["period"]
-            }
-        }
-    },
-    {
-        type: "function",
-        function: {
-            name: "get_best_selling_products",
-            description: "Diye gaye period mein sabse zyada bikne wale products batao (quantity ke hisab se).",
-            parameters: {
-                type: "object",
-                properties: {
-                    period: {
-                        type: "string",
-                        enum: ["today", "week", "month", "all"],
-                        description: "Kaunse time period ka data chahiye"
-                    },
-                    limit: {
-                        type: "number",
-                        description: "Kitne top products chahiye — default 5"
-                    }
-                },
-                required: ["period"]
-            }
-        }
-    }
+    fn("get_inventory_overview", "Poori dukaan ka khulasa: kitne products, kitne units, stock ki kul qeemat, kitne low/out of stock. 'Dukaan ka haal', 'overview', 'summary' ke liye."),
+    fn(
+        "search_products",
+        "Kisi khaas product ya category ka stock, price, discount, dukaan mein jagah (shelf/row) aur supplier dhoondo. 'iPhone kitne hain', 'cover ki price', 'charger kahan rakha hai' waghera.",
+        { query: { type: "string", description: "Product ka naam, SKU ya category ka naam" } },
+        ["query"]
+    ),
+    fn("get_low_stock_products", "Woh products jin ka stock alert limit tak aa gaya hai (lekin 0 nahi), supplier aur kitna mangwana chahiye ke saath. 'Kya mangwana hai', 'low stock', 'kya khatam ho raha hai'."),
+    fn("get_out_of_stock_products", "Woh products jin ka stock bilkul 0 hai, supplier ke saath."),
+    fn("get_sales_summary", "Kisi period ki sale: bills, revenue, average bill, discount, cash/card/online, aur pichle period se muqabla (% change).", { period: periodParam("Kaunsa period") }, ["period"]),
+    fn(
+        "get_best_selling_products",
+        "Sab se zyada bikne wale products (units ke hisaab se), bacha hua stock ke saath.",
+        { period: periodParam("Kaunsa period"), limit: { type: "number", description: "Kitne products, default 5" } },
+        ["period"]
+    ),
+    fn(
+        "get_slow_moving_products",
+        "Woh products jo stock mein pade hain lekin itne din se ek bhi nahi bike — paisa phansa hua hai.",
+        { days: { type: "number", description: "Kitne din se nahi bike, default 30" } }
+    ),
+    fn("get_customer_credit", "Kin customers pe udhaar baqi hai aur kul kitna udhaar hai."),
+    fn(
+        "get_top_customers",
+        "Sab se zyada khareedari karne wale customers.",
+        { period: periodParam("Kaunsa period"), limit: { type: "number", description: "Kitne customers, default 5" } },
+        ["period"]
+    ),
+    fn("get_purchases_summary", "Supplier se khareedari ka hisaab aur pending (abhi tak na aaye) orders.", { period: periodParam("Kaunsa period") }, ["period"]),
+    fn("get_category_summary", "Har category mein kitne products, units aur stock ki qeemat.")
 ];
 
 async function executeTool(name, input, companyId) {
     switch (name) {
+        case "get_inventory_overview":
+            return getInventoryOverview(companyId);
+        case "search_products":
+            return searchProducts(companyId, input.query);
         case "get_low_stock_products":
-            return await getLowStockProducts(companyId);
+            return getLowStockProducts(companyId);
         case "get_out_of_stock_products":
-            return await getOutOfStockProducts(companyId);
+            return getOutOfStockProducts(companyId);
         case "get_sales_summary":
-            return await getSalesSummary(companyId, input.period);
+            return getSalesSummary(companyId, input.period);
         case "get_best_selling_products":
-            return await getBestSellingProducts(companyId, input.period, input.limit || 5);
+            return getBestSellingProducts(companyId, input.period, input.limit);
+        case "get_slow_moving_products":
+            return getSlowMovingProducts(companyId, input.days);
+        case "get_customer_credit":
+            return getCustomerCredit(companyId);
+        case "get_top_customers":
+            return getTopCustomers(companyId, input.period, input.limit);
+        case "get_purchases_summary":
+            return getPurchasesSummary(companyId, input.period);
+        case "get_category_summary":
+            return getCategorySummary(companyId);
         default:
             return { error: "Unknown tool" };
     }
 }
 
+// Client se aayi history saaf karo: sirf user/assistant, sirf text, aakhri 10
+const cleanHistory = (history) =>
+    (Array.isArray(history) ? history : [])
+        .filter((m) => m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string" && m.content.trim())
+        .slice(-MAX_HISTORY)
+        .map((m) => ({ role: m.role, content: m.content.slice(0, 2000) }));
+
 // =======================
-// CORE AI COPILOT LOGIC — reusable
+// CORE AI COPILOT LOGIC — reusable (Dashboard chat + WhatsApp dono yahi use karte hain)
 // =======================
-// Ye function Postman chat route aur WhatsApp dono use karenge, taake
-// AI logic ek hi jagah maintain ho (duplicate code na ho)
-export const askCopilot = async (message, companyId, botName) => {
+// returns { reply, tools_used }
+export const runCopilot = async (message, companyId, { botName, companyName, userName, history } = {}) => {
+    if (!process.env.GROQ_API_KEY) {
+        const err = new Error("AI abhi set nahi hai (server pe GROQ_API_KEY missing hai)");
+        err.status = 503;
+        throw err;
+    }
+
     const groq = new Groq({ apiKey: process.env.GROQ_API_KEY });
-
     const name = botName || "AI Copilot";
+    const today = new Date().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
 
-    const systemPrompt = `Aapka naam "${name}" hai — aap ek chhote business ke liye Inventory Copilot ho.
-Agar koi poochhe "tum kaun ho" ya "aap kya ho", to bata do ke aap "${name}" hain, isi company
-ka AI assistant. Owner/manager ke sawalon ka jawab tools ke through database se real data
-nikaal ke dete ho. Kabhi bhi guess mat karo, hamesha tool call karke asal data lo. Jawab
-chhota, dost jaisa aur seedha do — jaisa WhatsApp pe koi helpful insaan reply karta hai,
-lambi report nahi. Paison ke liye "Rs." use karo. Jis language (Roman Urdu ya English)
-mein user ne poocha hai, usi mein jawab do.`;
+    const systemPrompt = `Aapka naam "${name}" hai. Aap "${companyName || "is dukaan"}" ke Inventory Copilot ho.
+Aaj ki tareekh: ${today}.${userName ? ` Aap ${userName} se baat kar rahe ho.` : ""}
 
-    let messages = [
+Qawaid:
+- Dukaan ke data (stock, sale, customers, udhaar, purchases) ka har jawab tools se asal data le kar do. Kabhi guess ya number khud mat banao.
+- Agar tool khali data de to saaf batao ke abhi data nahi hai.
+- Jawab chhota, dost jaisa aur seedha do. List ho to chhote bullet points use karo. Lambi report nahi.
+- Paison ke liye "Rs" use karo aur bade numbers mein comma lagao (Rs 1,25,000 nahi, Rs 125,000).
+- Jahan kaam ki baat ho, ek chhota mashwara bhi do (jaise kya mangwana chahiye, kaunsa maal phansa hua hai).
+- User jis zubaan mein pooche (Roman Urdu ya English), usi mein jawab do. Kabhi Hindi/Devanagari script mat likho.
+- Agar koi dukaan se bahar ka sawal pooche, to shaista andaz mein batao ke aap sirf is dukaan ke hisaab kitaab mein madad karte ho.
+- Aap data badal nahi sakte (bill, stock, delete waghera) — sirf bata sakte ho. Aisi request pe batao ke kaunse page se yeh kaam hoga.`;
+
+    const messages = [
         { role: "system", content: systemPrompt },
-        { role: "user", content: message }
+        ...cleanHistory(history),
+        { role: "user", content: String(message).slice(0, MAX_MESSAGE) }
     ];
 
+    const toolsUsed = [];
     let finalText = "";
-    let loopGuard = 0;
 
-    while (loopGuard < 5) {
-        loopGuard++;
-
+    for (let round = 0; round < 5; round++) {
         const response = await groq.chat.completions.create({
-            model: "openai/gpt-oss-120b",
-            messages: messages,
-            tools: tools,
+            model: MODEL,
+            messages,
+            tools,
             tool_choice: "auto",
-            temperature: 0.1
+            temperature: 0.2
         });
 
         const responseMessage = response.choices[0].message;
         const toolCalls = responseMessage.tool_calls;
 
         if (!toolCalls || toolCalls.length === 0) {
-            finalText = responseMessage.content;
+            finalText = responseMessage.content || "";
             break;
         }
 
@@ -129,8 +156,22 @@ mein user ne poocha hai, usi mein jawab do.`;
 
         for (const toolCall of toolCalls) {
             const functionName = toolCall.function.name;
-            const functionArgs = JSON.parse(toolCall.function.arguments);
-            const toolResult = await executeTool(functionName, functionArgs, companyId);
+            let args = {};
+            try {
+                args = JSON.parse(toolCall.function.arguments || "{}");
+            } catch {
+                args = {};
+            }
+
+            let toolResult;
+            try {
+                toolResult = await executeTool(functionName, args, companyId);
+            } catch (err) {
+                console.error(`AI tool ${functionName} error:`, err.message);
+                toolResult = { error: "Data nikalne mein masla aaya" };
+            }
+
+            if (!toolsUsed.includes(functionName)) toolsUsed.push(functionName);
 
             messages.push({
                 role: "tool",
@@ -141,5 +182,14 @@ mein user ne poocha hai, usi mein jawab do.`;
         }
     }
 
-    return finalText || "Mujhe iska jawab nahi mil saka, dobara try karein.";
+    return {
+        reply: finalText.trim() || "Mujhe iska jawab nahi mil saka, dobara try karein.",
+        tools_used: toolsUsed
+    };
+};
+
+// Purana function (WhatsApp isi ko call karta hai) — sirf text wapis karta hai
+export const askCopilot = async (message, companyId, botName) => {
+    const { reply } = await runCopilot(message, companyId, { botName });
+    return reply;
 };
