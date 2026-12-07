@@ -1,31 +1,33 @@
 import express from "express";
 import { protect } from "../middleware/auth.middleware.js";
 import { checkRole } from "../middleware/role.middleware.js";
-import {
-    sendInvite,
-    acceptInvite
-} from "../controllers/team.controllers.js";
+import { sendInvite, acceptInvite, getInviteInfo } from "../controllers/team.controllers.js";
 import {
     getTeam,
+    changeMemberRole,
+    setMemberAccess,
+    resetMemberPassword,
     removeTeamMember,
     cancelInvite
 } from "../controllers/teamMembers.controllers.js";
 
 const router = express.Router();
 
-// Apni company ki team + pending invites
-router.get("/", protect, checkRole("owner", "manager"), getTeam);
-
-// Sirf owner/manager hi kisi ko invite kar sakte hain
-router.post("/invite", protect, checkRole("owner", "manager"), sendInvite);
-
-// Ye public route hai — naya banda login nahi hai abhi, isliye "protect" nahi lagega
+// ===== Public (naya banda abhi login nahi) =====
+router.get("/invite-info", getInviteInfo);
 router.post("/accept-invite", acceptInvite);
 
-// Pending invite cancel (ye "/:userId" se PEHLE hona zaroori hai)
+// ===== Owner / manager =====
+router.get("/", protect, checkRole("owner", "manager"), getTeam);
+router.post("/invite", protect, checkRole("owner", "manager"), sendInvite);
+
+// Pending invite cancel ("/:userId" se PEHLE hona zaroori hai)
 router.delete("/invites/:inviteId", protect, checkRole("owner", "manager"), cancelInvite);
 
-// Team member nikaalna — sirf owner
+// ===== Sirf owner =====
+router.patch("/:userId/role", protect, checkRole("owner"), changeMemberRole);
+router.patch("/:userId/access", protect, checkRole("owner"), setMemberAccess);
+router.patch("/:userId/password", protect, checkRole("owner"), resetMemberPassword);
 router.delete("/:userId", protect, checkRole("owner"), removeTeamMember);
 
 export default router;
