@@ -12,6 +12,7 @@ import {
 import { runCopilot } from "../services/aiCopilot.services.js";
 import User from "../models/user.models.js";
 import Company from "../models/company.models.js";
+import { getCompanyFeatures } from "../utils/planFeatures.js";
 
 // =======================
 // WhatsApp pe aane wale messages ka jawab (AI Copilot)
@@ -49,6 +50,17 @@ const toWhatsApp = (text) => text.replace(/\*\*(.+?)\*\*/g, "*$1*").replace(/^#{
 
 registerMessageHandler(async ({ companyId, from, text, phone }) => {
     if (!phone) return;
+
+    // Plan mein WhatsApp nahi (downgrade ho gaya) to jawab nahi dena
+    const features = await getCompanyFeatures(companyId);
+    if (!features.whatsapp) {
+        const key = `locked:${companyId}:${phone}`;
+        if (!memory.has(key)) {
+            memory.set(key, { at: Date.now(), history: [] });
+            await sendWhatsAppMessage(companyId, from, "Is dukaan ke plan mein WhatsApp Copilot band hai.");
+        }
+        return;
+    }
 
     const user = await User.findOne({
         whatsapp_id: `${phone}@s.whatsapp.net`,
@@ -127,7 +139,8 @@ setInterval(() => {
 // =======================
 export const restoreWhatsApp = () =>
     restoreWhatsAppSessions({
-        isAllowed: async (companyId) => mongoose.isValidObjectId(companyId) && !!(await Company.exists({ _id: companyId })),
+        isAllowed: async (companyId) =>
+            mongoose.isValidObjectId(companyId) && !!(await Company.exists({ _id: companyId })) && (await getCompanyFeatures(companyId)).whatsapp,
         getBotName: async (companyId) => (await Company.findById(companyId).select("bot_name"))?.bot_name
     });
 
