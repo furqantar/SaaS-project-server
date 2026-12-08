@@ -3,7 +3,7 @@ import bcrypt from "bcrypt";
 import User from "../models/user.models.js";
 import Company from "../models/company.models.js";
 import CompanyRequest from "../models/companyRequest.models.js";
-import { notifyUsers } from "../services/Notification.service.js";
+import { notifyUsers } from "../services/notification.service.js";
 
 // =======================================================================
 // SUPER ADMIN MANAGEMENT — sirf Platform Owner

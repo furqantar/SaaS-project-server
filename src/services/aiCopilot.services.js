@@ -1,4 +1,4 @@
-import Groq from "groq-sdk";
+import OpenAI from "openai";
 import {
     PERIODS,
     getInventoryOverview,
@@ -14,7 +14,44 @@ import {
     getCategorySummary
 } from "./aiTools.services.js";
 
-const MODEL = process.env.GROQ_MODEL || "openai/gpt-oss-120b";
+// AI provider .env se chuna jata hai (jis ki key mojood ho, pehle wahi):
+// 1) OPENROUTER_API_KEY  2) GEMINI_API_KEY  3) GROQ_API_KEY
+// Teeno OpenAI jaisa format samajhte hain, is liye baqi code ek hi hai.
+const PROVIDERS = {
+    openrouter: {
+        key: () => process.env.OPENROUTER_API_KEY,
+        baseURL: "https://openrouter.ai/api/v1",
+        model: "openai/gpt-oss-120b:free"
+    },
+    gemini: {
+        key: () => process.env.GEMINI_API_KEY,
+        baseURL: "https://generativelanguage.googleapis.com/v1beta/openai/",
+        model: "gemini-flash-latest"
+    },
+    groq: {
+        key: () => process.env.GROQ_API_KEY,
+        baseURL: "https://api.groq.com/openai/v1",
+        model: "openai/gpt-oss-120b"
+    }
+};
+
+const getProviderName = () => Object.keys(PROVIDERS).find((p) => PROVIDERS[p].key()) || null;
+
+const useGemini = () => getProviderName() === "gemini";
+
+const getModel = () => process.env.AI_MODEL || PROVIDERS[getProviderName()].model;
+
+const getClient = () => {
+    const p = PROVIDERS[getProviderName()];
+    return new OpenAI({
+        apiKey: p.key(),
+        baseURL: p.baseURL,
+        timeout: 60000, // network dheema ho to bhi 60 second tak intezar
+        maxRetries: 1,
+        defaultHeaders: getProviderName() === "openrouter" ? { "X-Title": "Inventory Copilot" } : undefined
+    });
+};
+
 const MAX_MESSAGE = 1000;
 const MAX_HISTORY = 10;
 
@@ -103,13 +140,14 @@ const cleanHistory = (history) =>
 // =======================
 // returns { reply, tools_used }
 export const runCopilot = async (message, companyId, { botName, companyName, userName, history } = {}) => {
-    if (!process.env.GROQ_API_KEY) {
-        const err = new Error("AI abhi set nahi hai (server pe GROQ_API_KEY missing hai)");
+    if (!getProviderName()) {
+        const err = new Error("AI abhi set nahi hai (server .env mein OPENROUTER_API_KEY, GEMINI_API_KEY ya GROQ_API_KEY chahiye)");
         err.status = 503;
         throw err;
     }
 
-    const groq = new Groq({ apiKey: process.env.GROQ_API_KEY });
+    const client = getClient();
+    const model = getModel();
     const name = botName || "AI Copilot";
     const today = new Date().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
 
@@ -136,13 +174,11 @@ Qawaid:
     let finalText = "";
 
     for (let round = 0; round < 5; round++) {
-        const response = await groq.chat.completions.create({
-            model: MODEL,
-            messages,
-            tools,
-            tool_choice: "auto",
-            temperature: 0.2
-        });
+        const request = { model, messages, tools, tool_choice: "auto" };
+        if (!useGemini()) request.temperature = 0.2; // Gemini apni default temperature pe behtar chalta hai
+        if (useGemini()) request.reasoning_effort = "low";
+
+        const response = await client.chat.completions.create(request);
 
         const responseMessage = response.choices[0].message;
         const toolCalls = responseMessage.tool_calls;
@@ -152,6 +188,7 @@ Qawaid:
             break;
         }
 
+        // Poora message wapas bhejo (Gemini ka thought signature isi ke andar hota hai)
         messages.push(responseMessage);
 
         for (const toolCall of toolCalls) {
@@ -176,7 +213,6 @@ Qawaid:
             messages.push({
                 role: "tool",
                 tool_call_id: toolCall.id,
-                name: functionName,
                 content: JSON.stringify(toolResult)
             });
         }
