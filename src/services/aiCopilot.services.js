@@ -26,7 +26,7 @@ const PROVIDERS = {
     gemini: {
         key: () => process.env.GEMINI_API_KEY,
         baseURL: "https://generativelanguage.googleapis.com/v1beta/openai/",
-        model: "gemini-flash-latest"
+        model: "gemini-flash-lite-latest" // tez aur kam rush — sale/stock ke sawalon ke liye kaafi
     },
     groq: {
         key: () => process.env.GROQ_API_KEY,
@@ -39,15 +39,50 @@ const getProviderName = () => Object.keys(PROVIDERS).find((p) => PROVIDERS[p].ke
 
 const useGemini = () => getProviderName() === "gemini";
 
-const getModel = () => process.env.AI_MODEL || PROVIDERS[getProviderName()].model;
+// .env ka AI_MODEL sirf tab lo jab woh isi provider ka ho — warna default sahi model
+const getModel = () => {
+    const provider = getProviderName();
+    const custom = (process.env.AI_MODEL || "").trim();
+    const fits =
+        custom &&
+        (provider !== "gemini" || custom.startsWith("gemini")) &&
+        (provider === "openrouter" || !custom.endsWith(":free"));
+    return fits ? custom : PROVIDERS[provider].model;
+};
+
+// Pehla model masroof (503/429) ya dheema ho to yeh backup models try karo
+const BACKUP_MODELS = {
+    gemini: ["gemini-flash-latest"],
+    openrouter: [],
+    groq: ["llama-3.3-70b-versatile"]
+};
+
+const isBusyError = (err) =>
+    [429, 500, 502, 503, 504].includes(err?.status) || /timed? ?out|timeout|overloaded|high demand/i.test(err?.message || "");
+
+const createWithFallback = async (client, request) => {
+    const provider = getProviderName();
+    const models = [request.model, ...(BACKUP_MODELS[provider] || [])].filter((m, i, arr) => m && arr.indexOf(m) === i);
+    let lastErr;
+    for (const model of models) {
+        try {
+            return await client.chat.completions.create({ ...request, model });
+        } catch (err) {
+            lastErr = err;
+            if (!isBusyError(err)) throw err;
+            console.log(`AI model "${model}" abhi masroof hai (${err?.status || err?.message}) — agla model try kar raha hoon`);
+        }
+    }
+    throw lastErr;
+};
 
 const getClient = () => {
     const p = PROVIDERS[getProviderName()];
     return new OpenAI({
         apiKey: p.key(),
         baseURL: p.baseURL,
-        timeout: 60000, // network dheema ho to bhi 60 second tak intezar
-        maxRetries: 1,
+        timeout: 45000, // ek model pe 45 second, phir backup model
+        maxRetries: 0, // retry khud karte hain (backup model se) — warna intezar dugna ho jata hai
         defaultHeaders: getProviderName() === "openrouter" ? { "X-Title": "Inventory Copilot" } : undefined
     });
 };
@@ -178,7 +213,7 @@ Qawaid:
         if (!useGemini()) request.temperature = 0.2; // Gemini apni default temperature pe behtar chalta hai
         if (useGemini()) request.reasoning_effort = "low";
 
-        const response = await client.chat.completions.create(request);
+        const response = await createWithFallback(client, request);
 
         const responseMessage = response.choices[0].message;
         const toolCalls = responseMessage.tool_calls;
