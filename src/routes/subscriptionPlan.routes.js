@@ -6,7 +6,7 @@ import {
     getPlans,
     updatePlan,
     deletePlan
-} from "../controllers/subscriptionplan.controllers.js";
+} from "../controllers/subscriptionPlan.controllers.js";
 
 const router = express.Router();
 
