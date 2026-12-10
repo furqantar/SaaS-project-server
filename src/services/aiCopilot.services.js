@@ -18,6 +18,7 @@ import {
     getPurchasesSummary,
     getCategorySummary
 } from "./aiTools.services.js";
+import { makeReportFile, REPORT_TYPES } from "./reportDocs.services.js";
 
 // AI provider .env se chuna jata hai (jis ki key mojood ho, pehle wahi):
 // 1) OPENROUTER_API_KEY  2) GEMINI_API_KEY  3) GROQ_API_KEY
@@ -69,13 +70,17 @@ const createWithFallback = async (client, request) => {
     const provider = getProviderName();
     const models = [request.model, ...(BACKUP_MODELS[provider] || [])].filter((m, i, arr) => m && arr.indexOf(m) === i);
     let lastErr;
-    for (const model of models) {
-        try {
-            return await client.chat.completions.create({ ...request, model });
-        } catch (err) {
-            lastErr = err;
-            if (!isBusyError(err)) throw err;
-            console.log(`AI model "${model}" abhi masroof hai (${err?.status || err?.message}) — agla model try kar raha hoon`);
+    // 2 chakkar: pehle sab models, phir 3 second ruk kar dobara (rush aksar foran utar jata hai)
+    for (let round = 0; round < 2; round++) {
+        if (round > 0) await new Promise((r) => setTimeout(r, 3000));
+        for (const model of models) {
+            try {
+                return await client.chat.completions.create({ ...request, model });
+            } catch (err) {
+                lastErr = err;
+                if (!isBusyError(err)) throw err;
+                console.log(`AI model "${model}" abhi masroof hai (${err?.status || err?.message}) — agla try kar raha hoon`);
+            }
         }
     }
     throw lastErr;
@@ -174,8 +179,33 @@ const tools = [
     fn("get_category_summary", "Har category mein kitne products, units aur stock ki qeemat.")
 ];
 
-async function executeTool(name, input, companyId) {
+// Sirf WhatsApp pe: report ki IMAGE ya PDF file bana ke bhejna
+const fileTool = fn(
+    "create_report_file",
+    "Report ki IMAGE (photo/chart) ya PDF (download) file banao — jab user image, photo, tasveer, chart, graph, PDF, download, file, print ya 'bill ki photo' maange. Is tool ke liye pehle doosre tools chalane ki zaroorat NAHI — yeh khud data nikalta hai. report: sales (sale report, chart), staff (cashier report), stock (low/khatam stock), udhaar (udhaar list), customer (ek customer ki history — query mein naam), bill (ek bill/raseed — query mein bill number ya 'last'), supplier (query mein supplier ka naam; khali = sab suppliers), summary (dukaan ka khulasa).",
+    {
+        report: { type: "string", enum: REPORT_TYPES, description: "Kaunsi report" },
+        format: { type: "string", enum: ["image", "pdf"], description: "image = photo/chart jo chat mein dikhe (default), pdf = download/print wali file" },
+        period: periodParam("Kaunsa period (sales/staff/supplier ke liye; default sales=today, supplier=month)"),
+        from: { type: "string", description: "Khaas tareekh se, YYYY-MM-DD (optional)" },
+        to: { type: "string", description: "Khaas tareekh tak, YYYY-MM-DD (optional)" },
+        query: { type: "string", description: "Customer/supplier ka naam, ya bill number ('last' = aakhri bill)" }
+    },
+    ["report"]
+);
+
+const MAX_FILES = 3;
+
+async function executeTool(name, input, companyId, ctx = {}) {
     switch (name) {
+        case "create_report_file": {
+            if (!ctx.allowFiles) return { error: "Yahan file nahi ban sakti" };
+            if (ctx.files.length >= MAX_FILES) return { error: `Ek dafa mein ${MAX_FILES} se zyada files nahi` };
+            const result = await makeReportFile(companyId, input);
+            if (result.error) return { error: result.error };
+            ctx.files.push({ ...result.file, options: input });
+            return { ok: true, file: result.file.fileName, message: "File ban gayi — user ko khud bhej di jayegi. Jawab mein sirf ek chhoti line likho." };
+        }
         case "get_inventory_overview":
             return getInventoryOverview(companyId);
         case "search_products":
@@ -224,7 +254,7 @@ const cleanHistory = (history) =>
 // CORE AI COPILOT LOGIC — reusable (Dashboard chat + WhatsApp dono yahi use karte hain)
 // =======================
 // returns { reply, tools_used }
-export const runCopilot = async (message, companyId, { botName, companyName, userName, history } = {}) => {
+export const runCopilot = async (message, companyId, { botName, companyName, userName, history, allowFiles = false } = {}) => {
     if (!getProviderName()) {
         const err = new Error("AI abhi set nahi hai (server .env mein OPENROUTER_API_KEY, GEMINI_API_KEY ya GROQ_API_KEY chahiye)");
         err.status = 503;
@@ -250,7 +280,12 @@ Qawaid:
 - Jahan kaam ki baat ho, ek chhota mashwara bhi do (jaise kya mangwana chahiye, kaunsa maal phansa hua hai).
 - User jis zubaan mein pooche (Roman Urdu ya English), usi mein jawab do. Kabhi Hindi/Devanagari script mat likho.
 - Agar koi dukaan se bahar ka sawal pooche, to shaista andaz mein batao ke aap sirf is dukaan ke hisaab kitaab mein madad karte ho.
-- Aap data badal nahi sakte (bill, stock, delete waghera) — sirf bata sakte ho. Aisi request pe batao ke kaunse page se yeh kaam hoga.`;
+- Aap data badal nahi sakte (bill, stock, delete waghera) — sirf bata sakte ho. Aisi request pe batao ke kaunse page se yeh kaam hoga.${
+        allowFiles
+            ? `
+- Aap report ki IMAGE ya PDF bhi bana sakte ho (create_report_file). Jab user image, photo, chart, graph, PDF, download, print ya bill/raseed ki photo maange to yahi tool use karo. File ban jaye to jawab bas ek chhoti line ho (masalan "Yeh rahi aaj ki sale report 👇") — data dobara likhne ki zaroorat nahi.`
+            : ""
+    }`;
 
     const messages = [
         { role: "system", content: systemPrompt },
@@ -259,10 +294,12 @@ Qawaid:
     ];
 
     const toolsUsed = [];
+    const ctx = { allowFiles, files: [] };
+    const toolList = allowFiles ? [...tools, fileTool] : tools;
     let finalText = "";
 
     for (let round = 0; round < 5; round++) {
-        const request = { model, messages, tools, tool_choice: "auto" };
+        const request = { model, messages, tools: toolList, tool_choice: "auto" };
         if (!useGemini()) request.temperature = 0.2; // Gemini apni default temperature pe behtar chalta hai
         if (useGemini()) request.reasoning_effort = "low";
 
@@ -290,7 +327,7 @@ Qawaid:
 
             let toolResult;
             try {
-                toolResult = await executeTool(functionName, args, companyId);
+                toolResult = await executeTool(functionName, args, companyId, ctx);
             } catch (err) {
                 console.error(`AI tool ${functionName} error:`, err.message);
                 toolResult = { error: "Data nikalne mein masla aaya" };
@@ -307,12 +344,13 @@ Qawaid:
     }
 
     return {
-        reply: finalText.trim() || "Mujhe iska jawab nahi mil saka, dobara try karein.",
-        tools_used: toolsUsed
+        reply: finalText.trim() || (ctx.files.length ? "Yeh rahi aap ki file 👇" : "Mujhe iska jawab nahi mil saka, dobara try karein."),
+        tools_used: toolsUsed,
+        files: ctx.files
     };
 };
 
-// Purana function (WhatsApp isi ko call karta hai) — sirf text wapis karta hai
+// Purana function — sirf text wapis karta hai
 export const askCopilot = async (message, companyId, botName) => {
     const { reply } = await runCopilot(message, companyId, { botName });
     return reply;

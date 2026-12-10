@@ -8,7 +8,8 @@ import {
     getConversation,
     updateConversation,
     deleteConversation,
-    deleteAllConversations
+    deleteAllConversations,
+    downloadReportFile
 } from "../controllers/ai.controllers.js";
 
 const router = express.Router();
@@ -17,6 +18,9 @@ const router = express.Router();
 router.use(protect, checkRole("owner", "manager"), requireFeature("ai"));
 
 router.post("/chat", chatWithCopilot);
+
+// AI ki banayi report — image ya PDF (preview + download)
+router.get("/report-file", downloadReportFile);
 
 // Chat history (har user ko sirf apni chats)
 router.get("/conversations", listConversations);

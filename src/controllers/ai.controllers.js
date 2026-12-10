@@ -2,6 +2,7 @@ import mongoose from "mongoose";
 import { runCopilot } from "../services/aiCopilot.services.js";
 import Company from "../models/company.models.js";
 import AiConversation from "../models/aiConversation.models.js";
+import { makeReportFile, REPORT_TYPES } from "../services/reportDocs.services.js";
 
 // Ek user ek minute mein zyada se zyada itne sawal (AI ka kharcha qaboo mein rahe)
 const LIMIT_PER_MINUTE = 15;
@@ -33,6 +34,45 @@ const makeTitle = (text) => {
 };
 
 const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+// =======================
+// AI ki banayi files (image/PDF) — file khud save nahi hoti, sirf us ki "recipe".
+// Download pe wahi report dobara ban jati hai. Recipe jawab ke aakhir mein chhupi rehti hai:
+// "...jawab<!--files:[{...}]-->" (website yeh hissa hata kar card dikhati hai)
+// =======================
+const FILE_MARK = /\s*<!--files:[\s\S]*?-->\s*$/;
+const stripFiles = (text = "") => String(text).replace(FILE_MARK, "");
+
+const pick = (v, max = 60) => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : undefined);
+
+const cleanFileOptions = (o = {}) => {
+    const out = {
+        report: REPORT_TYPES.includes(o.report) ? o.report : "sales",
+        period: pick(o.period, 20),
+        from: pick(o.from, 10),
+        to: pick(o.to, 10),
+        query: pick(o.query)
+    };
+    Object.keys(out).forEach((k) => out[k] === undefined && delete out[k]);
+    return out;
+};
+
+const fileMeta = (files = []) =>
+    files.map((f) => ({
+        fileName: f.fileName,
+        kind: f.kind === "image" ? "image" : "document",
+        title: f.caption || f.fileName,
+        options: cleanFileOptions(f.options)
+    }));
+
+const fileHits = new Map(); // userId -> [timestamps] (downloads/previews ke liye alag hadd)
+const fileLimited = (userId) => {
+    const now = Date.now();
+    const list = (fileHits.get(userId) || []).filter((t) => now - t < 60_000);
+    list.push(now);
+    fileHits.set(userId, list);
+    return list.length > 40;
+};
 
 // =======================
 // CHAT WITH AI COPILOT
@@ -73,22 +113,25 @@ export const chatWithCopilot = async (req, res) => {
 
         // AI ko pichli baatcheet database se, warna (purane client ke liye) body se
         const history = conversation
-            ? conversation.messages.slice(-HISTORY_FOR_AI).map((m) => ({ role: m.role, content: m.content }))
+            ? conversation.messages.slice(-HISTORY_FOR_AI).map((m) => ({ role: m.role, content: stripFiles(m.content) }))
             : req.body.history;
 
         const company = await Company.findById(req.user.company).select("bot_name company_name");
 
-        const { reply, tools_used } = await runCopilot(message, req.user.company, {
+        const { reply, tools_used, files: made = [] } = await runCopilot(message, req.user.company, {
             botName: company?.bot_name,
             companyName: company?.company_name,
             userName: req.user.name,
-            history
+            history,
+            allowFiles: true // website pe bhi image/PDF ban sakti hai
         });
+        const files = fileMeta(made);
+        const savedReply = String(reply).slice(0, 20000) + (files.length ? `\n\n<!--files:${JSON.stringify(files)}-->` : "");
 
         // Sawal + jawab chat mein save karo. Save fail ho to bhi jawab user ko mil jaye.
         const newMessages = [
             { role: "user", content: message, at: new Date() },
-            { role: "assistant", content: String(reply).slice(0, 20000), tools_used, at: new Date() }
+            { role: "assistant", content: savedReply, tools_used, at: new Date() }
         ];
         let savedId = conversation?._id || null;
         let title = conversation?.title || makeTitle(message);
@@ -115,6 +158,7 @@ export const chatWithCopilot = async (req, res) => {
             success: true,
             reply,
             tools_used,
+            files,
             bot_name: company?.bot_name || "AI Copilot",
             conversation_id: savedId,
             title
@@ -129,6 +173,40 @@ export const chatWithCopilot = async (req, res) => {
                 ? "AI service abhi masroof hai, thori der baad try karein"
                 : "AI se jawab nahi aa saka, dobara try karein";
         return res.status(status).json({ success: false, message });
+    }
+};
+
+// =======================
+// REPORT FILE (image / PDF) — preview aur download
+// =======================
+// GET /api/ai/report-file?report=sales&format=pdf&period=week[&from=&to=&query=][&download=1]
+export const downloadReportFile = async (req, res) => {
+    try {
+        if (!req.user?.company) {
+            return res.status(400).json({ success: false, message: "Please create a company first" });
+        }
+        if (!REPORT_TYPES.includes(req.query.report)) {
+            return res.status(400).json({ success: false, message: "Ghalat report" });
+        }
+        if (fileLimited(String(req.user._id))) {
+            return res.status(429).json({ success: false, message: "Thora ruk jayein, bohat zyada files maangi gayin" });
+        }
+
+        const options = { ...cleanFileOptions(req.query), format: req.query.format === "pdf" ? "pdf" : "image" };
+        const result = await makeReportFile(req.user.company, options);
+        if (result.error) {
+            return res.status(400).json({ success: false, message: result.error });
+        }
+
+        const { buffer, fileName, mimetype } = result.file;
+        const safeName = fileName.replace(/[^\w.-]/g, "_");
+        res.setHeader("Content-Type", mimetype);
+        res.setHeader("Content-Disposition", `${req.query.download ? "attachment" : "inline"}; filename="${safeName}"`);
+        res.setHeader("Cache-Control", "private, no-store");
+        return res.send(buffer);
+    } catch (error) {
+        console.error("Report file error:", error.message);
+        return res.status(500).json({ success: false, message: "File nahi ban saki, dobara try karein" });
     }
 };
 

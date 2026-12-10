@@ -341,6 +341,32 @@ export const sendWhatsAppMessage = async (companyId, to, message) => {
     }
 };
 
+// =======================
+// SEND FILE — report ki image (photo) ya PDF (download)
+// file = { buffer, fileName, mimetype, caption, kind: "image" | "document" }
+// =======================
+export const sendWhatsAppFile = async (companyId, to, file) => {
+    const session = await waitForConnection(companyId);
+    if (!session) {
+        console.error(`WhatsApp not connected for company ${companyId} — file nahi bheji ja saki`);
+        return false;
+    }
+    try {
+        await session.sock.sendPresenceUpdate("paused", to).catch(() => {});
+        const caption = isSelfChat(session.sock, to) ? `${BOT_MARK} ${file.caption || ""}`.trim() : file.caption || "";
+        const content =
+            file.kind === "image"
+                ? { image: file.buffer, mimetype: file.mimetype || "image/png", caption }
+                : { document: file.buffer, mimetype: file.mimetype || "application/pdf", fileName: file.fileName, caption };
+        const sent = await session.sock.sendMessage(to, content);
+        rememberSent(sent?.key?.id);
+        return true;
+    } catch (err) {
+        console.error(`WhatsApp file send error (${companyId}):`, err.message);
+        return false;
+    }
+};
+
 // "typing..." dikhao jab tak AI soch raha hai
 export const sendTyping = async (companyId, to) => {
     const session = sessions.get(String(companyId));

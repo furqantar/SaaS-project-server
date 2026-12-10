@@ -7,6 +7,7 @@ import {
     restoreWhatsAppSessions,
     sendTyping,
     sendWhatsAppMessage,
+    sendWhatsAppFile,
     updateLiveBotName
 } from "../services/whatsapp.service.js";
 import { runCopilot } from "../services/aiCopilot.services.js";
@@ -22,6 +23,7 @@ import {
     buildRegulars,
     buildStaffReport
 } from "../services/waReports.services.js";
+import { makeReportFile } from "../services/reportDocs.services.js";
 
 // =======================
 // WhatsApp pe aane wale messages ka jawab (AI Copilot)
@@ -53,8 +55,27 @@ const COMMANDS = [
     { words: ["4", "udhaar", "udhar", "udwar", "udhaar list", "udhar list", "khata", "credit"], run: (id) => buildUdhaarList(id) },
     { words: ["5", "low stock", "lowstock", "stock", "mangwana", "kya mangwana hai", "stock alert"], run: (id) => buildLowStock(id) },
     { words: ["6", "regular", "regulars", "regular customers", "daily customers", "roz ke customers"], run: (id) => buildRegulars(id) },
-    { words: ["7", "staff", "staff report", "cashier", "cashier report"], run: (id) => buildStaffReport(id, "today") }
+    { words: ["7", "staff", "staff report", "cashier", "cashier report"], run: (id) => buildStaffReport(id, "today") },
+    // File wali commands (PDF / image)
+    { words: ["8", "pdf", "aaj ki pdf", "report pdf", "pdf aaj"], file: { report: "sales", format: "pdf", period: "today" } },
+    { words: ["pdf kal", "kal ki pdf"], file: { report: "sales", format: "pdf", period: "yesterday" } },
+    { words: ["pdf hafta", "pdf week", "hafte ki pdf"], file: { report: "sales", format: "pdf", period: "week" } },
+    { words: ["pdf mahina", "pdf month", "mahine ki pdf"], file: { report: "sales", format: "pdf", period: "month" } },
+    { words: ["9", "chart", "graph", "sale chart", "hafte ka chart"], file: { report: "sales", format: "image", period: "week" } },
+    { words: ["chart mahina", "mahine ka chart", "chart month"], file: { report: "sales", format: "image", period: "month" } }
 ];
+
+// Report file bana ke bhejo (image ya PDF)
+const sendReportFile = async (companyId, from, options) => {
+    await sendTyping(companyId, from);
+    const result = await makeReportFile(companyId, options);
+    if (result.error) {
+        await sendWhatsAppMessage(companyId, from, result.error);
+        return;
+    }
+    const ok = await sendWhatsAppFile(companyId, from, result.file);
+    if (!ok) await sendWhatsAppMessage(companyId, from, "Maaf kijiye, file nahi bheji ja saki. Dobara try karein.");
+};
 
 const findCommand = (text) => {
     const t = normalize(text);
@@ -120,8 +141,12 @@ registerMessageHandler(async ({ companyId, from, text, phone }) => {
     const command = findCommand(text);
     if (command) {
         try {
-            const reply = command.run ? await command.run(companyId) : buildMenu(bot, user.name);
-            await sendWhatsAppMessage(companyId, from, reply);
+            if (command.file) {
+                await sendReportFile(companyId, from, command.file);
+            } else {
+                const reply = command.run ? await command.run(companyId) : buildMenu(bot, user.name);
+                await sendWhatsAppMessage(companyId, from, reply);
+            }
         } catch (err) {
             console.error("WhatsApp report error:", err.message);
             await sendWhatsAppMessage(companyId, from, "Maaf kijiye, report nahi ban saki. Thori der baad try karein.");
@@ -140,11 +165,12 @@ registerMessageHandler(async ({ companyId, from, text, phone }) => {
     await sendTyping(companyId, from);
 
     try {
-        const { reply } = await runCopilot(text, companyId, {
+        const { reply, files = [] } = await runCopilot(text, companyId, {
             botName: bot,
             companyName: company?.company_name,
             userName: user.name,
-            history
+            history,
+            allowFiles: true // WhatsApp pe AI image/PDF bhi bana sakta hai
         });
 
         memory.set(key, {
@@ -153,6 +179,10 @@ registerMessageHandler(async ({ companyId, from, text, phone }) => {
         });
 
         await sendWhatsAppMessage(companyId, from, toWhatsApp(reply));
+        for (const file of files) {
+            const ok = await sendWhatsAppFile(companyId, from, file);
+            if (!ok) await sendWhatsAppMessage(companyId, from, `"${file.fileName}" nahi bheji ja saki, dobara try karein.`);
+        }
     } catch (err) {
         console.error("WhatsApp AI error:", err.message);
         await sendWhatsAppMessage(

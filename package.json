@@ -14,6 +14,7 @@
     "@anthropic-ai/sdk": "^0.121.0",
     "@google/genai": "^2.19.0",
     "@hapi/boom": "^10.0.1",
+    "@napi-rs/canvas": "^1.2.1",
     "baileys": "^7.0.0-rc14",
     "bcrypt": "^6.0.0",
     "cookie-parser": "^1.4.7",
@@ -25,6 +26,7 @@
     "mongoose": "^9.9.1",
     "multer": "^2.2.0",
     "openai": "^7.71.0",
+    "pdfkit": "^0.21.0",
     "qrcode": "^1.5.4",
     "qrcode-terminal": "^0.12.0"
   },
