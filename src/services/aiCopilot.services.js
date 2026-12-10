@@ -10,6 +10,11 @@ import {
     getSlowMovingProducts,
     getCustomerCredit,
     getTopCustomers,
+    getRegularCustomers,
+    getSalesForDates,
+    getStaffPerformance,
+    getCustomerHistory,
+    getBillDetails,
     getPurchasesSummary,
     getCategorySummary
 } from "./aiTools.services.js";
@@ -130,6 +135,41 @@ const tools = [
         { period: periodParam("Kaunsa period"), limit: { type: "number", description: "Kitne customers, default 5" } },
         ["period"]
     ),
+    fn(
+        "get_regular_customers",
+        "Regular customers — kaun roz ya baar baar aata hai, kitne din aaya, kitne bills aur kitna kharch kiya, aakhri dafa kab aaya. 'Kaun roz aata hai', 'pakke customers', 'daily customers'.",
+        { days: { type: "number", description: "Pichle kitne din dekhne hain, default 30" } }
+    ),
+    fn(
+        "get_sales_for_dates",
+        "Kisi KHAAS tareekh ya tareekhon ki sale: '15 November ki sale', '1 se 10 December tak', 'pichle Jummay ki sale'. Bills, revenue, best sellers aur har din ka hisaab. Tareekhein YYYY-MM-DD mein do — aaj ki tareekh system prompt mein hai, us se hisaab lagao.",
+        {
+            from: { type: "string", description: "Shuru ki tareekh YYYY-MM-DD" },
+            to: { type: "string", description: "Aakhri tareekh YYYY-MM-DD (ek din ho to from jaisi ya khali)" }
+        },
+        ["from"]
+    ),
+    fn(
+        "get_staff_performance",
+        "Staff/cashier report: kis ne kitne bills banaye, kitna becha, kitna discount diya, kitne bills cancel kiye. 'Kis cashier ne sab se zyada becha', 'staff ki report'. Period ya from/to tareekhein do.",
+        {
+            period: periodParam("Kaunsa period (agar tareekhein na hon)"),
+            from: { type: "string", description: "Shuru ki tareekh YYYY-MM-DD (optional)" },
+            to: { type: "string", description: "Aakhri tareekh YYYY-MM-DD (optional)" }
+        }
+    ),
+    fn(
+        "get_customer_history",
+        "Ek customer ki poori history: kitna udhaar baqi, kul kitna khareeda, kab kab aaya, aakhri bills aur un mein kya liya, sab se zyada kya leta hai, khata (udhaar/payment) ki entries. 'Bilal ne kya khareeda', 'Bilal ka khata dikhao', 'Ali kab aaya tha'.",
+        { query: { type: "string", description: "Customer ka naam ya phone" } },
+        ["query"]
+    ),
+    fn(
+        "get_bill_details",
+        "Ek bill ki poori tafseel: items, qeemat, discount, payment, customer, kis ne banaya. Bill number (receipt pe ID ke aakhri huroof) do, ya 'last' aakhri bill ke liye.",
+        { bill: { type: "string", description: "Bill number ya 'last'" } },
+        ["bill"]
+    ),
     fn("get_purchases_summary", "Supplier se khareedari ka hisaab aur pending (abhi tak na aaye) orders.", { period: periodParam("Kaunsa period") }, ["period"]),
     fn("get_category_summary", "Har category mein kitne products, units aur stock ki qeemat.")
 ];
@@ -154,6 +194,16 @@ async function executeTool(name, input, companyId) {
             return getCustomerCredit(companyId);
         case "get_top_customers":
             return getTopCustomers(companyId, input.period, input.limit);
+        case "get_regular_customers":
+            return getRegularCustomers(companyId, input.days);
+        case "get_sales_for_dates":
+            return getSalesForDates(companyId, input.from, input.to);
+        case "get_staff_performance":
+            return getStaffPerformance(companyId, { period: input.period, from: input.from, to: input.to });
+        case "get_customer_history":
+            return getCustomerHistory(companyId, input.query);
+        case "get_bill_details":
+            return getBillDetails(companyId, input.bill);
         case "get_purchases_summary":
             return getPurchasesSummary(companyId, input.period);
         case "get_category_summary":
@@ -184,14 +234,17 @@ export const runCopilot = async (message, companyId, { botName, companyName, use
     const client = getClient();
     const model = getModel();
     const name = botName || "AI Copilot";
-    const today = new Date().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+    const today = new Date().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: "Asia/Karachi" });
+    const todayIso = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Karachi" }); // 2026-12-10
 
     const systemPrompt = `Aapka naam "${name}" hai. Aap "${companyName || "is dukaan"}" ke Inventory Copilot ho.
-Aaj ki tareekh: ${today}.${userName ? ` Aap ${userName} se baat kar rahe ho.` : ""}
+Aaj ki tareekh: ${today} (${todayIso}).${userName ? ` Aap ${userName} se baat kar rahe ho.` : ""}
 
 Qawaid:
 - Dukaan ke data (stock, sale, customers, udhaar, purchases) ka har jawab tools se asal data le kar do. Kabhi guess ya number khud mat banao.
 - Agar tool khali data de to saaf batao ke abhi data nahi hai.
+- Khaas tareekh ("15 November", "pichle Jummay", "1 se 10 tareekh") ho to get_sales_for_dates use karo aur tareekh YYYY-MM-DD mein khud nikalo (aaj ki tareekh upar likhi hai).
+- Profit/munafa ka data system mein nahi hai (khareed ki qeemat save nahi hoti) — poochha jaye to saaf bata do.
 - Jawab chhota, dost jaisa aur seedha do. List ho to chhote bullet points use karo. Lambi report nahi.
 - Paison ke liye "Rs" use karo aur bade numbers mein comma lagao (Rs 1,25,000 nahi, Rs 125,000).
 - Jahan kaam ki baat ho, ek chhota mashwara bhi do (jaise kya mangwana chahiye, kaunsa maal phansa hua hai).

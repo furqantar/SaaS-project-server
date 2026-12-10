@@ -5,6 +5,8 @@ import SaleItem from "../models/saleItem.models.js";
 import Purchase from "../models/purchase.models.js";
 import Customer from "../models/customer.models.js";
 import Category from "../models/category.models.js";
+import CustomerCredit from "../models/customerCredit.models.js";
+import User from "../models/user.models.js";
 
 // =======================
 // Helpers
@@ -314,6 +316,54 @@ export const getTopCustomers = async (companyId, period = "month", limit = 5) =>
 };
 
 // =======================
+// 8b. REGULAR CUSTOMERS — kaun baar baar (roz) aata hai
+// =======================
+export const getRegularCustomers = async (companyId, days = 30, limit = 10) => {
+    const d = Math.min(Math.max(Number(days) || 30, 7), 365);
+    const n = Math.min(Math.max(Number(limit) || 10, 1), 20);
+    const since = new Date(Date.now() - d * DAY);
+
+    const rows = await Sale.aggregate([
+        { $match: { company: oid(companyId), status: "completed", customer: { $ne: null }, createdAt: { $gte: since } } },
+        {
+            $group: {
+                _id: "$customer",
+                visit_days: { $addToSet: { $dateToString: { format: "%Y-%m-%d", date: "$createdAt", timezone: "Asia/Karachi" } } },
+                bills: { $sum: 1 },
+                spent: { $sum: "$final_amount" },
+                last_visit: { $max: "$createdAt" }
+            }
+        },
+        { $addFields: { days_visited: { $size: "$visit_days" } } },
+        { $sort: { days_visited: -1, spent: -1 } },
+        { $limit: n },
+        { $lookup: { from: Customer.collection.name, localField: "_id", foreignField: "_id", as: "c" } },
+        { $unwind: "$c" },
+        {
+            $project: {
+                _id: 0,
+                name: "$c.customer_name",
+                phone: "$c.phone",
+                days_visited: 1,
+                bills: 1,
+                spent_rs: { $round: ["$spent", 2] },
+                last_visit: 1
+            }
+        }
+    ]);
+
+    return {
+        days: d,
+        customers: rows.map((r) => ({
+            ...r,
+            last_visit: r.last_visit ? new Date(r.last_visit).toISOString().slice(0, 10) : null,
+            // Pichle d din mein kitne din aaya — 70%+ = roz aane wala
+            type: r.days_visited >= Math.ceil(d * 0.7) ? "roz aata hai" : r.days_visited >= Math.ceil(d / 4) ? "aksar aata hai" : "kabhi kabhi"
+        }))
+    };
+};
+
+// =======================
 // 9. PURCHASES SUMMARY (khareedari + pending orders)
 // =======================
 export const getPurchasesSummary = async (companyId, period = "month") => {
@@ -360,4 +410,261 @@ export const getCategorySummary = async (companyId) => {
     ]);
 
     return { categories: rows };
+};
+
+// =======================
+// 11. KOI BHI TAREEKH / TAREEKHON KI RANGE
+// =======================
+// Tareekh "YYYY-MM-DD" (Pakistan ka din: raat 12 se raat 12)
+const parseDay = (s) => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s || "").trim());
+    if (!m) return null;
+    const d = new Date(`${m[1]}-${m[2]}-${m[3]}T00:00:00+05:00`);
+    return Number.isNaN(d.getTime()) ? null : d;
+};
+
+const pkDate = (d) => new Date(d).toLocaleDateString("en-CA", { timeZone: "Asia/Karachi" }); // 2026-12-10
+const pkDateTime = (d) =>
+    new Date(d).toLocaleString("en-GB", { timeZone: "Asia/Karachi", day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit", hour12: true });
+
+// period ("today", "month"...) ya from/to tareekhein — dono chalte hain
+export const resolveRange = ({ period, from, to } = {}) => {
+    const f = parseDay(from);
+    if (from && !f) return { error: `Tareekh samajh nahi aayi: "${from}" (YYYY-MM-DD likhein)` };
+    if (f) {
+        const t = parseDay(to) || f;
+        const end = new Date(t.getTime() + DAY);
+        if (end <= f) return { error: "'to' tareekh 'from' se pehle hai" };
+        if (end - f > 400 * DAY) return { error: "Zyada se zyada 400 din ki range" };
+        return { start: f, end, label: from === (to || from) ? from : `${from} se ${to}` };
+    }
+    const p = PERIODS.includes(period) ? period : "today";
+    return { ...getRange(p), label: p };
+};
+
+const bestSellersBetween = async (companyId, start, end, n = 5) =>
+    SaleItem.aggregate([
+        { $match: { company: oid(companyId), createdAt: { $gte: start, $lt: end } } },
+        { $lookup: { from: Sale.collection.name, localField: "sale", foreignField: "_id", as: "s" } },
+        { $unwind: "$s" },
+        { $match: { "s.status": "completed" } },
+        { $group: { _id: "$product", units_sold: { $sum: "$quantity" }, revenue: { $sum: "$subtotal" } } },
+        { $sort: { units_sold: -1 } },
+        { $limit: n },
+        { $lookup: { from: Product.collection.name, localField: "_id", foreignField: "_id", as: "product" } },
+        { $unwind: "$product" },
+        { $project: { _id: 0, name: "$product.product_name", units_sold: 1, revenue_rs: { $round: ["$revenue", 2] } } }
+    ]);
+
+export const getSalesForDates = async (companyId, from, to) => {
+    const range = resolveRange({ from, to });
+    if (range.error) return { error: range.error };
+
+    const [cur, cancelled, best] = await Promise.all([
+        summarize(companyId, range),
+        Sale.countDocuments({ company: companyId, status: "cancelled", createdAt: { $gte: range.start, $lt: range.end } }),
+        bestSellersBetween(companyId, range.start, range.end, 5)
+    ]);
+
+    // 31 din tak har din ka alag hisaab
+    let daily = null;
+    if (range.end - range.start <= 31 * DAY) {
+        daily = await Sale.aggregate([
+            { $match: { company: oid(companyId), status: "completed", createdAt: { $gte: range.start, $lt: range.end } } },
+            {
+                $group: {
+                    _id: { $dateToString: { format: "%Y-%m-%d", date: "$createdAt", timezone: "Asia/Karachi" } },
+                    bills: { $sum: 1 },
+                    revenue: { $sum: "$final_amount" }
+                }
+            },
+            { $sort: { _id: 1 } },
+            { $project: { _id: 0, date: "$_id", bills: 1, revenue_rs: { $round: ["$revenue", 2] } } }
+        ]);
+    }
+
+    return {
+        dates: range.label,
+        bills: cur.bills,
+        revenue_rs: round2(cur.revenue),
+        average_bill_rs: cur.bills ? round2(cur.revenue / cur.bills) : 0,
+        extra_discount_given_rs: round2(cur.discount),
+        by_payment_rs: { cash: round2(cur.cash), card: round2(cur.card), online: round2(cur.online) },
+        cancelled_bills: cancelled,
+        best_sellers: best,
+        daily
+    };
+};
+
+// =======================
+// 12. STAFF REPORT — kis ne kitna becha
+// =======================
+export const getStaffPerformance = async (companyId, { period, from, to } = {}) => {
+    const range = resolveRange({ period: period || (from ? undefined : "today"), from, to });
+    if (range.error) return { error: range.error };
+
+    const rows = await Sale.aggregate([
+        { $match: { company: oid(companyId), createdAt: { $gte: range.start, $lt: range.end } } },
+        {
+            $group: {
+                _id: "$soldBy",
+                bills: { $sum: { $cond: [{ $eq: ["$status", "completed"] }, 1, 0] } },
+                revenue: { $sum: { $cond: [{ $eq: ["$status", "completed"] }, "$final_amount", 0] } },
+                discount: { $sum: { $cond: [{ $eq: ["$status", "completed"] }, "$extra_discount", 0] } },
+                cancelled: { $sum: { $cond: [{ $eq: ["$status", "cancelled"] }, 1, 0] } }
+            }
+        },
+        { $sort: { revenue: -1 } },
+        { $lookup: { from: User.collection.name, localField: "_id", foreignField: "_id", as: "u" } },
+        { $unwind: { path: "$u", preserveNullAndEmptyArrays: true } },
+        {
+            $project: {
+                _id: 0,
+                name: { $ifNull: ["$u.name", "Purana staff"] },
+                role: "$u.role",
+                bills: 1,
+                revenue_rs: { $round: ["$revenue", 2] },
+                discount_given_rs: { $round: ["$discount", 2] },
+                cancelled_bills: "$cancelled"
+            }
+        }
+    ]);
+
+    return {
+        dates: range.label,
+        staff: rows.map((r) => ({ ...r, average_bill_rs: r.bills ? round2(r.revenue_rs / r.bills) : 0 }))
+    };
+};
+
+// =======================
+// 13. EK CUSTOMER KI POORI HISTORY (khareedari + khata)
+// =======================
+export const getCustomerHistory = async (companyId, query = "") => {
+    const q = String(query).trim().slice(0, 60);
+    if (!q) return { error: "Customer ka naam ya phone batayein" };
+
+    const rx = { $regex: escapeRegex(q), $options: "i" };
+    const matches = await Customer.find({ company: companyId, $or: [{ customer_name: rx }, { phone: rx }] })
+        .select("customer_name phone credit_balance isActive createdAt")
+        .limit(8);
+
+    if (!matches.length) return { found: 0, message: `"${q}" naam ka koi customer nahi mila` };
+
+    const exact = matches.find((c) => c.customer_name.toLowerCase() === q.toLowerCase());
+    if (!exact && matches.length > 1) {
+        return {
+            found: matches.length,
+            message: "Kai customers mile — kaunsa?",
+            matches: matches.map((c) => ({ name: c.customer_name, phone: c.phone || null }))
+        };
+    }
+
+    const c = exact || matches[0];
+
+    const [stats] = await Sale.aggregate([
+        { $match: { company: oid(companyId), customer: c._id, status: "completed" } },
+        { $group: { _id: null, bills: { $sum: 1 }, spent: { $sum: "$final_amount" }, first: { $min: "$createdAt" }, last: { $max: "$createdAt" } } }
+    ]);
+
+    const recent = await Sale.find({ company: companyId, customer: c._id })
+        .sort({ createdAt: -1 })
+        .limit(8)
+        .populate("soldBy", "name");
+
+    const items = await SaleItem.find({ sale: { $in: recent.map((s) => s._id) } }).populate("product", "product_name");
+
+    const saleIds = await Sale.find({ company: companyId, customer: c._id, status: "completed" }).distinct("_id");
+    const topProducts = await SaleItem.aggregate([
+        { $match: { sale: { $in: saleIds.slice(0, 1000) } } },
+        { $group: { _id: "$product", qty: { $sum: "$quantity" } } },
+        { $sort: { qty: -1 } },
+        { $limit: 5 },
+        { $lookup: { from: Product.collection.name, localField: "_id", foreignField: "_id", as: "p" } },
+        { $unwind: "$p" },
+        { $project: { _id: 0, name: "$p.product_name", qty: 1 } }
+    ]);
+
+    const khata = await CustomerCredit.find({ company: companyId, customer: c._id }).sort({ createdAt: -1 }).limit(10);
+
+    return {
+        name: c.customer_name,
+        phone: c.phone || null,
+        udhaar_baqi_rs: c.credit_balance || 0,
+        total_bills: stats?.bills || 0,
+        total_spent_rs: round2(stats?.spent),
+        first_visit: stats?.first ? pkDate(stats.first) : null,
+        last_visit: stats?.last ? pkDate(stats.last) : null,
+        most_bought: topProducts,
+        recent_bills: recent.map((s) => ({
+            bill_no: String(s._id).slice(-6).toUpperCase(),
+            date: pkDateTime(s.createdAt),
+            amount_rs: s.final_amount,
+            status: s.status,
+            payment: s.payment_method,
+            sold_by: s.soldBy?.name || null,
+            items: items
+                .filter((i) => String(i.sale) === String(s._id))
+                .map((i) => `${i.product?.product_name || "Product"} x${i.quantity}`)
+                .join(", ")
+        })),
+        khata_entries: khata.map((k) => ({
+            date: pkDateTime(k.createdAt),
+            type: k.type === "credit" ? "udhaar liya" : "paise diye",
+            amount_rs: k.amount,
+            balance_after_rs: k.balance_after,
+            note: k.note || null
+        }))
+    };
+};
+
+// =======================
+// 14. EK BILL KI TAFSEEL
+// =======================
+// ref: "last" (aakhri bill), poori ID, ya ID ke aakhri 4-6 huroof (receipt pe jo bill number ho)
+export const getBillDetails = async (companyId, ref = "last") => {
+    const r = String(ref || "last")
+        .trim()
+        .toLowerCase()
+        .replace(/^#/, "")
+        .replace(/\s+/g, "");
+
+    let sale = null;
+    if (["last", "latest", "aakhri", "akhri", "aakhribill", ""].includes(r)) {
+        sale = await Sale.findOne({ company: companyId }).sort({ createdAt: -1 });
+    } else if (/^[0-9a-f]{24}$/.test(r)) {
+        sale = await Sale.findOne({ _id: r, company: companyId });
+    } else if (/^[0-9a-f]{4,23}$/.test(r)) {
+        const recent = await Sale.find({ company: companyId }).sort({ createdAt: -1 }).limit(5000).select("_id");
+        const hits = recent.filter((s) => String(s._id).endsWith(r));
+        if (hits.length > 1) return { error: `"${ref}" se ${hits.length} bills milte hain — poora bill number batayein` };
+        if (hits.length === 1) sale = await Sale.findById(hits[0]._id);
+    } else {
+        return { error: `Bill number samajh nahi aaya: "${ref}"` };
+    }
+
+    if (!sale) return { found: false, message: `Bill "${ref}" nahi mila` };
+
+    await sale.populate([
+        { path: "customer", select: "customer_name phone" },
+        { path: "soldBy", select: "name role" }
+    ]);
+    const items = await SaleItem.find({ sale: sale._id }).populate("product", "product_name");
+
+    return {
+        bill_no: String(sale._id).slice(-6).toUpperCase(),
+        date: pkDateTime(sale.createdAt),
+        status: sale.status,
+        customer: sale.customer ? `${sale.customer.customer_name}${sale.customer.phone ? ` (${sale.customer.phone})` : ""}` : "Walk-in",
+        sold_by: sale.soldBy?.name || null,
+        items: items.map((i) => ({
+            product: i.product?.product_name || "Product",
+            qty: i.quantity,
+            price_rs: i.quantity ? round2(i.subtotal / i.quantity) : 0,
+            line_total_rs: i.subtotal
+        })),
+        total_rs: sale.total_amount,
+        extra_discount_rs: sale.extra_discount || 0,
+        final_rs: sale.final_amount,
+        payment: sale.payment_method
+    };
 };

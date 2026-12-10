@@ -363,6 +363,10 @@ export const getCompanyStatus = (companyId) => {
 
 export const isCompanyConnected = (companyId) => sessions.get(String(companyId))?.status === "connected";
 
+// Jin companies ka WhatsApp abhi juda hua hai (alerts/reports bhejne ke liye)
+export const getConnectedCompanyIds = () =>
+    [...sessions.entries()].filter(([, s]) => s.status === "connected" && s.sock).map(([id]) => id);
+
 // =======================
 // DISCONNECT (logout + session delete)
 // =======================

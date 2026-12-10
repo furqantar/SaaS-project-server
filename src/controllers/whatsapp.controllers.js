@@ -13,6 +13,15 @@ import { runCopilot } from "../services/aiCopilot.services.js";
 import User from "../models/user.models.js";
 import Company from "../models/company.models.js";
 import { getCompanyFeatures } from "../utils/planFeatures.js";
+import {
+    buildMenu,
+    buildDayReport,
+    buildSummary,
+    buildUdhaarList,
+    buildLowStock,
+    buildRegulars,
+    buildStaffReport
+} from "../services/waReports.services.js";
 
 // =======================
 // WhatsApp pe aane wale messages ka jawab (AI Copilot)
@@ -26,16 +35,31 @@ const LIMIT_PER_MINUTE = 10;
 const memory = new Map(); // `${companyId}:${phone}` -> { at, history: [] }
 const hits = new Map(); // phone -> [timestamps]
 
-const HELP = (bot) => `Assalam o Alaikum! Main *${bot}* hoon 🤖
-Aap ki dukaan ke baare mein kuch bhi poochein, masalan:
+// =======================
+// Fori commands — AI ke baghair, hamesha tez (number ya lafz dono chalte hain)
+// =======================
+const normalize = (t) =>
+    t
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}\s]/gu, " ")
+        .replace(/\s+/g, " ")
+        .trim();
 
-• Aaj ki sale kitni hui?
-• Kya kya mangwana hai?
-• iPhone kitne bache hain?
-• Kin customers pe udhaar hai?
-• Is mahine sab se zyada kya bika?
+const COMMANDS = [
+    { words: ["hi", "hello", "help", "menu", "salam", "assalam o alaikum", "assalamualaikum", "aoa", "start", "0"], run: null },
+    { words: ["1", "report", "aaj ki report", "aj ki report", "today", "aaj"], run: (id) => buildDayReport(id, "today") },
+    { words: ["2", "kal", "kal ki report", "yesterday"], run: (id) => buildDayReport(id, "yesterday") },
+    { words: ["3", "summary", "khulasa", "dukaan", "dukan", "overview"], run: (id) => buildSummary(id) },
+    { words: ["4", "udhaar", "udhar", "udwar", "udhaar list", "udhar list", "khata", "credit"], run: (id) => buildUdhaarList(id) },
+    { words: ["5", "low stock", "lowstock", "stock", "mangwana", "kya mangwana hai", "stock alert"], run: (id) => buildLowStock(id) },
+    { words: ["6", "regular", "regulars", "regular customers", "daily customers", "roz ke customers"], run: (id) => buildRegulars(id) },
+    { words: ["7", "staff", "staff report", "cashier", "cashier report"], run: (id) => buildStaffReport(id, "today") }
+];
 
-"reset" likhein to nayi baat shuru hogi.`;
+const findCommand = (text) => {
+    const t = normalize(text);
+    return COMMANDS.find((c) => c.words.includes(t));
+};
 
 const limited = (phone) => {
     const now = Date.now();
@@ -92,8 +116,16 @@ registerMessageHandler(async ({ companyId, from, text, phone }) => {
     const key = `${companyId}:${phone}`;
     const lower = text.toLowerCase();
 
-    if (["hi", "hello", "help", "menu", "salam", "assalam o alaikum", "aoa"].includes(lower)) {
-        await sendWhatsAppMessage(companyId, from, HELP(bot));
+    // Menu ya fori report (AI ke baghair)
+    const command = findCommand(text);
+    if (command) {
+        try {
+            const reply = command.run ? await command.run(companyId) : buildMenu(bot, user.name);
+            await sendWhatsAppMessage(companyId, from, reply);
+        } catch (err) {
+            console.error("WhatsApp report error:", err.message);
+            await sendWhatsAppMessage(companyId, from, "Maaf kijiye, report nahi ban saki. Thori der baad try karein.");
+        }
         return;
     }
     if (lower === "reset") {
@@ -123,7 +155,11 @@ registerMessageHandler(async ({ companyId, from, text, phone }) => {
         await sendWhatsAppMessage(companyId, from, toWhatsApp(reply));
     } catch (err) {
         console.error("WhatsApp AI error:", err.message);
-        await sendWhatsAppMessage(companyId, from, "Maaf kijiye, abhi jawab nahi de saka. Thori der baad try karein.");
+        await sendWhatsAppMessage(
+            companyId,
+            from,
+            "Maaf kijiye, AI abhi masroof hai 🙏\nTab tak yeh fori reports dekh lein: *1* aaj ki report, *3* khulasa, *4* udhaar, *5* low stock. *menu* se poori list."
+        );
     }
 });
 
