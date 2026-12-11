@@ -1,3 +1,5 @@
+process.env.TZ = process.env.TZ || "Asia/Karachi";
+
 import "dotenv/config";
 
 let appPromise;

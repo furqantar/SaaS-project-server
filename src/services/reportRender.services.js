@@ -1,5 +1,26 @@
-import { createCanvas } from "@napi-rs/canvas";
+import fs from "fs";
+import path from "path";
+import { fileURLToPath } from "url";
+import { createCanvas, GlobalFonts } from "@napi-rs/canvas";
 import PDFDocument from "pdfkit";
+
+// =======================
+// Font code ke saath (assets/fonts) — Vercel/VPS pe system fonts na hon tab bhi likhai aaye
+// =======================
+const here = path.dirname(fileURLToPath(import.meta.url));
+const FONT_DIRS = [path.join(process.cwd(), "assets", "fonts"), path.join(here, "..", "..", "assets", "fonts")];
+let fontReady = false;
+const loadFonts = () => {
+    if (fontReady) return;
+    fontReady = true;
+    const dir = FONT_DIRS.find((d) => fs.existsSync(path.join(d, "DejaVuSans.ttf")));
+    if (!dir) {
+        console.log("⚠️ Report font (assets/fonts) nahi mila — system font use hoga");
+        return;
+    }
+    GlobalFonts.registerFromPath(path.join(dir, "DejaVuSans.ttf"), "AppSans");
+    GlobalFonts.registerFromPath(path.join(dir, "DejaVuSans-Bold.ttf"), "AppSans");
+};
 
 // =======================
 // Report ko IMAGE (PNG) ya PDF mein badalna
@@ -11,7 +32,7 @@ import PDFDocument from "pdfkit";
 //   { type: "note",  text }
 // =======================
 
-const FONT = `"Segoe UI", "DejaVu Sans", "Noto Sans", "Liberation Sans", Arial, sans-serif`;
+const FONT = `"AppSans", "Segoe UI", "DejaVu Sans", "Noto Sans", "Liberation Sans", Arial, sans-serif`;
 const C = {
     brand1: "#0EA47A",
     brand2: "#2946C8",
@@ -288,6 +309,7 @@ function paint(ctx, doc, W, draw) {
 }
 
 export const renderImage = async (doc) => {
+    loadFonts();
     const W = doc.width || 1080;
     const measure = createCanvas(W, 10).getContext("2d");
     const H = Math.ceil(paint(measure, doc, W, false));
