@@ -8,6 +8,10 @@ import { makeReportFile, REPORT_TYPES } from "../services/reportDocs.services.js
 const LIMIT_PER_MINUTE = 15;
 const hits = new Map(); // userId -> [timestamps]
 
+const MAX_IMAGES = 3;
+const MAX_IMAGE_CHARS = 2_800_000; // ~2MB photo (base64)
+const IMAGE_RX = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
+
 const MAX_SAVED_MESSAGES = 200; // ek chat mein zyada se zyada itne messages save rahenge
 const HISTORY_FOR_AI = 10; // AI ko pichle itne messages yaad dilaye jate hain
 
@@ -82,7 +86,18 @@ const fileLimited = (userId) => {
 // conversation_id na ho to nayi chat banti hai. Jawab ke saath conversation_id wapis aata hai.
 export const chatWithCopilot = async (req, res) => {
     try {
-        const message = typeof req.body.message === "string" ? req.body.message.trim() : "";
+        // Photos (supplier ka bill, list waghera) — browser chhoti JPEG bana ke bhejta hai
+        const rawImages = Array.isArray(req.body.images) ? req.body.images : [];
+        if (rawImages.length > MAX_IMAGES) {
+            return res.status(400).json({ success: false, message: `Ek dafa mein zyada se zyada ${MAX_IMAGES} photos` });
+        }
+        const images = rawImages.filter((u) => typeof u === "string" && IMAGE_RX.test(u) && u.length <= MAX_IMAGE_CHARS);
+        if (images.length !== rawImages.length) {
+            return res.status(400).json({ success: false, message: "Photo theek nahi (sirf JPG/PNG/WebP, 2MB se chhoti)" });
+        }
+
+        const typed = typeof req.body.message === "string" ? req.body.message.trim() : "";
+        const message = typed || (images.length ? "Is photo ko dekh kar batao, aur system ke data se muqabla karo." : "");
 
         if (!message) {
             return res.status(400).json({ success: false, message: "Sawal likhein" });
@@ -123,6 +138,8 @@ export const chatWithCopilot = async (req, res) => {
             companyName: company?.company_name,
             userName: req.user.name,
             history,
+            images,
+            replyLang: req.body.lang === "ur" ? "ur" : undefined,
             allowFiles: true // website pe bhi image/PDF ban sakti hai
         });
         const files = fileMeta(made);
@@ -130,11 +147,11 @@ export const chatWithCopilot = async (req, res) => {
 
         // Sawal + jawab chat mein save karo. Save fail ho to bhi jawab user ko mil jaye.
         const newMessages = [
-            { role: "user", content: message, at: new Date() },
+            { role: "user", content: images.length ? `${typed}${typed ? "\n\n" : ""}📷 ${images.length} photo bheji` : message, at: new Date() },
             { role: "assistant", content: savedReply, tools_used, at: new Date() }
         ];
         let savedId = conversation?._id || null;
-        let title = conversation?.title || makeTitle(message);
+        let title = conversation?.title || makeTitle(typed || "📷 Photo ka sawal");
         try {
             if (conversation) {
                 await AiConversation.updateOne(
@@ -165,9 +182,9 @@ export const chatWithCopilot = async (req, res) => {
         });
     } catch (error) {
         console.error("Copilot Error:", error.message);
-        const status = error.status === 503 ? 503 : error.status === 429 ? 429 : 500;
+        const status = [400, 503].includes(error.status) ? error.status : error.status === 429 ? 429 : 500;
         const message =
-            status === 503
+            status === 503 || status === 400
                 ? error.message
                 : status === 429
                 ? "AI service abhi masroof hai, thori der baad try karein"

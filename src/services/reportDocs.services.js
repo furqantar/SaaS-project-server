@@ -56,7 +56,7 @@ export const rangeFor = ({ period, from, to } = {}, fallback = "today") => {
 };
 
 // =======================
-// DOC BANANE WALE (data -> doc)
+// DOC BANANE WALE (data -> doc) — alag rakhe hain taake test ho sakein
 // =======================
 
 // Har din ka hisaab — jis din sale nahi hui woh bhi 0 ke saath dikhe
@@ -389,7 +389,7 @@ export const summaryToDoc = (inv, month, credit, pending) => ({
 // =======================
 const model = (name) => mongoose.model(name); // server start pe sab models register ho chuke hote hain
 
-const supplierData = async (companyId, query, range) => {
+export const supplierData = async (companyId, query, range) => {
     const Supplier = model("Supplier");
     const rx = { $regex: escapeRegex(String(query).trim().slice(0, 60)), $options: "i" };
     const matches = await Supplier.find({ company: companyId, supplier_name: rx }).limit(8);

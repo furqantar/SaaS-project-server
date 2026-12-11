@@ -19,7 +19,7 @@ const loadFonts = () => {
         return;
     }
     GlobalFonts.registerFromPath(path.join(dir, "DejaVuSans.ttf"), "AppSans");
-    GlobalFonts.registerFromPath(path.join(dir, "DejaVuSans-Bold.ttf"), "AppSans");
+    GlobalFonts.registerFromPath(path.join(dir, "DejaVuSans-Bold.ttf"), "AppSansBold");
 };
 
 // =======================
@@ -70,7 +70,8 @@ const str = (v) => (v === null || v === undefined || v === "" ? "-" : String(v))
 // =======================
 // IMAGE (PNG)
 // =======================
-const font = (size, weight = "normal") => `${weight} ${size}px ${FONT}`;
+const font = (size, weight = "normal") =>
+    weight === "normal" ? `${size}px ${FONT}` : `${size}px "AppSansBold", ${FONT.replace('"AppSans", ', "")}`;
 
 const fit = (ctx, text, maxW) => {
     text = str(text);

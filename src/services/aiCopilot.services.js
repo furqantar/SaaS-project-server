@@ -18,7 +18,7 @@ import {
     getPurchasesSummary,
     getCategorySummary
 } from "./aiTools.services.js";
-import { makeReportFile, REPORT_TYPES } from "./reportDocs.services.js";
+import { makeReportFile, REPORT_TYPES, rangeFor, supplierData } from "./reportDocs.services.js";
 
 // AI provider .env se chuna jata hai (jis ki key mojood ho, pehle wahi):
 // 1) OPENROUTER_API_KEY  2) GEMINI_API_KEY  3) GROQ_API_KEY
@@ -176,7 +176,18 @@ const tools = [
         ["bill"]
     ),
     fn("get_purchases_summary", "Supplier se khareedari ka hisaab aur pending (abhi tak na aaye) orders.", { period: periodParam("Kaunsa period") }, ["period"]),
-    fn("get_category_summary", "Har category mein kitne products, units aur stock ki qeemat.")
+    fn("get_category_summary", "Har category mein kitne products, units aur stock ki qeemat."),
+    fn(
+        "get_supplier_details",
+        "Ek supplier ka poora hisaab: is se kab kab kitna maal aaya (purchases aur un ki cheezein/quantity/rate), pending orders, aur is ke products ka abhi ka stock. Supplier ka bill/challan check karne ke liye bhi yahi.",
+        {
+            query: { type: "string", description: "Supplier ka naam" },
+            period: periodParam("Kaunsa period (default month)"),
+            from: { type: "string", description: "Shuru ki tareekh YYYY-MM-DD (optional)" },
+            to: { type: "string", description: "Aakhri tareekh YYYY-MM-DD (optional)" }
+        },
+        ["query"]
+    )
 ];
 
 // Sirf WhatsApp pe: report ki IMAGE ya PDF file bana ke bhejna
@@ -238,6 +249,11 @@ async function executeTool(name, input, companyId, ctx = {}) {
             return getPurchasesSummary(companyId, input.period);
         case "get_category_summary":
             return getCategorySummary(companyId);
+        case "get_supplier_details": {
+            const range = rangeFor({ period: input.period, from: input.from, to: input.to }, "month");
+            if (range.error) return range;
+            return supplierData(companyId, input.query || "", range);
+        }
         default:
             return { error: "Unknown tool" };
     }
@@ -254,10 +270,17 @@ const cleanHistory = (history) =>
 // CORE AI COPILOT LOGIC — reusable (Dashboard chat + WhatsApp dono yahi use karte hain)
 // =======================
 // returns { reply, tools_used }
-export const runCopilot = async (message, companyId, { botName, companyName, userName, history, allowFiles = false } = {}) => {
+export const runCopilot = async (message, companyId, { botName, companyName, userName, history, allowFiles = false, images = [], replyLang } = {}) => {
     if (!getProviderName()) {
         const err = new Error("AI abhi set nahi hai (server .env mein OPENROUTER_API_KEY, GEMINI_API_KEY ya GROQ_API_KEY chahiye)");
         err.status = 503;
+        throw err;
+    }
+
+    // Photo samajhna sirf Gemini kar sakta hai (baqi free models sirf text)
+    if (images.length && getProviderName() !== "gemini") {
+        const err = new Error("Photo samajhne ke liye server pe GEMINI_API_KEY chahiye");
+        err.status = 400;
         throw err;
     }
 
@@ -278,9 +301,15 @@ Qawaid:
 - Jawab chhota, dost jaisa aur seedha do. List ho to chhote bullet points use karo. Lambi report nahi.
 - Paison ke liye "Rs" use karo aur bade numbers mein comma lagao (Rs 1,25,000 nahi, Rs 125,000).
 - Jahan kaam ki baat ho, ek chhota mashwara bhi do (jaise kya mangwana chahiye, kaunsa maal phansa hua hai).
-- User jis zubaan mein pooche (Roman Urdu ya English), usi mein jawab do. Kabhi Hindi/Devanagari script mat likho.
+- User jis zubaan AUR likhai mein pooche, usi mein jawab do: Roman Urdu → Roman Urdu, اردو (Urdu script) → Urdu script, English → English. Urdu script ke jawab mein bhi raqam aur numbers English digits mein likho (Rs 1,500). Kabhi Hindi/Devanagari script mat likho.
+- Agar user PHOTO bheje (supplier ka bill/challan, products ki list, sale register, raseed): pehle photo se cheezein, quantity aur qeemat parho, phir tools (search_products, get_supplier_details, get_sales_for_dates, get_bill_details waghera) se system ka asal data nikal kar muqabla karo. Jo match kare, jo farq ho (kam/zyada quantity, ghalat rate, system mein na mile) — saaf list mein batao. Photo saaf na parhi jaye to wazeh batao kya nahi parha gaya; andaza mat lagao.
 - Agar koi dukaan se bahar ka sawal pooche, to shaista andaz mein batao ke aap sirf is dukaan ke hisaab kitaab mein madad karte ho.
-- Aap data badal nahi sakte (bill, stock, delete waghera) — sirf bata sakte ho. Aisi request pe batao ke kaunse page se yeh kaam hoga.${
+${
+        replyLang === "ur"
+            ? `- ZAROORI: User ne "اردو" mode on kiya hai — har jawab sirf Urdu script (اردو) mein do, chahe sawal Roman Urdu ya English mein ho. Raqam aur numbers English digits mein (Rs 1,500), product ke naam jaise likhe hain waise rehne do.
+`
+            : ""
+    }- Aap data badal nahi sakte (bill, stock, delete waghera) — sirf bata sakte ho. Aisi request pe batao ke kaunse page se yeh kaam hoga.${
         allowFiles
             ? `
 - Aap report ki IMAGE ya PDF bhi bana sakte ho (create_report_file). Jab user image, photo, chart, graph, PDF, download, print ya bill/raseed ki photo maange to yahi tool use karo. File ban jaye to jawab bas ek chhoti line ho (masalan "Yeh rahi aaj ki sale report 👇") — data dobara likhne ki zaroorat nahi.`
@@ -290,7 +319,12 @@ Qawaid:
     const messages = [
         { role: "system", content: systemPrompt },
         ...cleanHistory(history),
-        { role: "user", content: String(message).slice(0, MAX_MESSAGE) }
+        {
+            role: "user",
+            content: images.length
+                ? [{ type: "text", text: String(message).slice(0, MAX_MESSAGE) }, ...images.map((url) => ({ type: "image_url", image_url: { url } }))]
+                : String(message).slice(0, MAX_MESSAGE)
+        }
     ];
 
     const toolsUsed = [];
@@ -298,7 +332,7 @@ Qawaid:
     const toolList = allowFiles ? [...tools, fileTool] : tools;
     let finalText = "";
 
-    for (let round = 0; round < 5; round++) {
+    for (let round = 0; round < 6; round++) {
         const request = { model, messages, tools: toolList, tool_choice: "auto" };
         if (!useGemini()) request.temperature = 0.2; // Gemini apni default temperature pe behtar chalta hai
         if (useGemini()) request.reasoning_effort = "low";
